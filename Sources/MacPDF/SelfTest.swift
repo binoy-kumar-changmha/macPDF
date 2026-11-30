@@ -1,0 +1,650 @@
+import AppKit
+import CoreText
+import PDFKit
+
+enum SelfTest {
+    static func run(dir: String) -> Int32 {
+        var passed = true
+        func check(_ cond: Bool, _ label: String) {
+            if cond {
+                print("PASS: \(label)")
+            } else {
+                print("FAIL: \(label)")
+                passed = false
+            }
+        }
+
+        let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+        } catch {
+            print("FAIL: create dir \(error)")
+            return 1
+        }
+
+        let sampleURL = dirURL.appendingPathComponent("sample.pdf")
+        let annotatedURL = dirURL.appendingPathComponent("annotated.pdf")
+        let renderURL = dirURL.appendingPathComponent("render.png")
+
+        // 1. Generate 2-page PDF
+        var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let ctx = CGContext(sampleURL as CFURL, mediaBox: &mediaBox, nil) else {
+            print("FAIL: could not create sample PDF context")
+            return 1
+        }
+
+        let font = CTFontCreateWithName("Helvetica" as CFString, 20, nil)
+        let bodyFont = CTFontCreateWithName("Helvetica" as CFString, 13, nil)
+
+        ctx.beginPDFPage(nil)
+        drawText("Hello MacPDF highlight underline strike test", at: CGPoint(x: 72, y: 700), font: font, in: ctx)
+        for i in 0..<8 {
+            drawText("Line \(i + 1): Lightweight native macOS PDF reader and annotator.", at: CGPoint(x: 72, y: 650 - CGFloat(i) * 22), font: bodyFont, in: ctx)
+        }
+        ctx.endPDFPage()
+
+        ctx.beginPDFPage(nil)
+        drawText("Page 2: Second page content for testing.", at: CGPoint(x: 72, y: 700), font: font, in: ctx)
+        ctx.endPDFPage()
+        ctx.closePDF()
+
+        // 2. Load and apply highlight, underline, strike
+        guard let doc = PDFDocument(url: sampleURL), let page0 = doc.page(at: 0) else {
+            print("FAIL: load sample.pdf")
+            return 1
+        }
+        check(doc.pageCount == 2, "sample.pdf has 2 pages")
+
+        let highlightSels = doc.findString("highlight", withOptions: [])
+        check(!highlightSels.isEmpty, "found 'highlight' text")
+        var highlightBounds = CGRect.zero
+        for sel in highlightSels {
+            for (pg, ann) in AnnotationFactory.markup(selection: sel, type: .highlight, color: .systemYellow) {
+                pg.addAnnotation(ann)
+                highlightBounds = ann.bounds
+            }
+        }
+
+        let underlineSels = doc.findString("underline", withOptions: [])
+        check(!underlineSels.isEmpty, "found 'underline' text")
+        for sel in underlineSels {
+            for (pg, ann) in AnnotationFactory.markup(selection: sel, type: .underline, color: .systemRed) {
+                pg.addAnnotation(ann)
+            }
+        }
+
+        let strikeSels = doc.findString("strike", withOptions: [])
+        check(!strikeSels.isEmpty, "found 'strike' text")
+        for sel in strikeSels {
+            for (pg, ann) in AnnotationFactory.markup(selection: sel, type: .strikeOut, color: .systemRed) {
+                pg.addAnnotation(ann)
+            }
+        }
+
+        // 3. Ink pen + marker
+        let penPoints = [CGPoint(x: 100, y: 500), CGPoint(x: 200, y: 500), CGPoint(x: 300, y: 500)]
+        let penAnn = AnnotationFactory.ink(points: penPoints, width: 6, color: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        check(penAnn != nil, "created pen ink annotation")
+        if let p = penAnn { page0.addAnnotation(p) }
+
+        let markerPoints = [CGPoint(x: 100, y: 450), CGPoint(x: 200, y: 450), CGPoint(x: 300, y: 450)]
+        let markerAnn = AnnotationFactory.ink(points: markerPoints, width: 20, color: NSColor(srgbRed: 0, green: 0, blue: 1, alpha: 0.35))
+        check(markerAnn != nil, "created marker ink annotation")
+        if let m = markerAnn {
+            page0.addAnnotation(m)
+        }
+
+        // 4. FreeText
+        let freeText = AnnotationFactory.freeText("Mini note", at: CGPoint(x: 100, y: 400), fontSize: 18, color: .black)
+        page0.addAnnotation(freeText)
+        let freeTextBounds = freeText.bounds
+
+        // 5. Eraser hit test
+        if let p = penAnn {
+            check(AnnotationFactory.hit(p, at: CGPoint(x: 200, y: 500), radius: 3), "eraser hits ink at (200,500)")
+            check(!AnnotationFactory.hit(p, at: CGPoint(x: 200, y: 560), radius: 3), "eraser misses ink at (200,560)")
+        }
+
+        // 6. Save and reload (both write(to:) and dataRepresentation() used by NSDocument Cmd+S)
+        let wrote = doc.write(to: annotatedURL)
+        check(wrote, "wrote annotated.pdf")
+
+        guard let reloaded = PDFDocument(url: annotatedURL), let rPage0 = reloaded.page(at: 0) else {
+            print("FAIL: reload annotated.pdf")
+            return 1
+        }
+        check(rPage0.annotations.count >= 6, "reloaded page 0 has >= 6 annotations (got \(rPage0.annotations.count))")
+        let hasMiniNote = rPage0.annotations.contains { $0.type == "FreeText" && $0.contents == "Mini note" }
+        check(hasMiniNote, "reloaded page 0 preserves FreeText 'Mini note'")
+
+        if let dataRep = doc.dataRepresentation(),
+           let dataDoc = PDFDocument(data: dataRep),
+           let dataPage0 = dataDoc.page(at: 0) {
+            check(dataPage0.annotations.count == rPage0.annotations.count, "dataRepresentation() round-trip annotation count matches (\(dataPage0.annotations.count))")
+            let hasNote = dataPage0.annotations.contains { $0.type == "FreeText" && $0.contents == "Mini note" }
+            check(hasNote, "dataRepresentation() preserves FreeText 'Mini note'")
+        } else {
+            check(false, "dataRepresentation() round-trip")
+        }
+
+        // 7. Render reloaded page 0 at 2x
+        guard renderPageToPNG(rPage0, to: renderURL, scale: 2.0) else {
+            print("FAIL: render page 0")
+            return 1
+        }
+        check(FileManager.default.fileExists(atPath: renderURL.path), "wrote render.png")
+
+        if let rep = NSBitmapImageRep(data: (try? Data(contentsOf: renderURL)) ?? Data()) {
+            let scale: CGFloat = 2.0
+            let pxWidth = rep.pixelsWide
+            let pxHeight = rep.pixelsHigh
+
+            func samplePDF(x pdfX: CGFloat, y pdfY: CGFloat) -> (r: CGFloat, g: CGFloat, b: CGFloat)? {
+                let px = Int(round(pdfX * scale))
+                let py = pxHeight - 1 - Int(round(pdfY * scale))
+                guard px >= 0, px < pxWidth, py >= 0, py < pxHeight, let c = rep.colorAt(x: px, y: py) else {
+                    return nil
+                }
+                let srgb = c.usingColorSpace(.sRGB) ?? c
+                return (srgb.redComponent, srgb.greenComponent, srgb.blueComponent)
+            }
+
+            if let px = samplePDF(x: 200, y: 500) {
+                check(px.r > 0.6 && px.g < 0.4 && px.b < 0.4, "rendered pen pixel at (200,500) is red-dominant (\(px))")
+            } else {
+                check(false, "sample pen pixel")
+            }
+
+            if let px = samplePDF(x: 200, y: 450) {
+                check(px.b > px.r && px.b > px.g && px.r > 0.3, "rendered marker pixel at (200,450) is translucent blue (\(px))")
+            } else {
+                check(false, "sample marker pixel")
+            }
+
+            var foundYellowHighlight = false
+            if !highlightBounds.isEmpty {
+                let stepX = max(1.0, highlightBounds.width / 8.0)
+                let stepY = max(1.0, highlightBounds.height / 6.0)
+                var x = highlightBounds.minX + 1
+                while x < highlightBounds.maxX - 1 && !foundYellowHighlight {
+                    var y = highlightBounds.minY + 1
+                    while y < highlightBounds.maxY - 1 {
+                        if let px = samplePDF(x: x, y: y), px.r > 0.7 && px.g > 0.7 && px.b < 0.6 {
+                            foundYellowHighlight = true
+                            break
+                        }
+                        y += stepY
+                    }
+                    x += stepX
+                }
+            }
+            check(foundYellowHighlight, "rendered highlight contains yellowish pixel")
+
+            var foundDarkText = false
+            let stepX = max(1.0, freeTextBounds.width / 20.0)
+            let stepY = max(1.0, freeTextBounds.height / 12.0)
+            var x = freeTextBounds.minX
+            while x <= freeTextBounds.maxX && !foundDarkText {
+                var y = freeTextBounds.minY
+                while y <= freeTextBounds.maxY {
+                    if let px = samplePDF(x: x, y: y), px.r < 0.3 && px.g < 0.3 && px.b < 0.3 {
+                        foundDarkText = true
+                        break
+                    }
+                    y += stepY
+                }
+                x += stepX
+            }
+            check(foundDarkText, "rendered freeText contains dark text pixel")
+        }
+
+        // 8. Removal test
+        let countBefore = rPage0.annotations.count
+        if let firstInk = rPage0.annotations.first(where: { $0.type == "Ink" }) {
+            rPage0.removeAnnotation(firstInk)
+        }
+        check(rPage0.annotations.count == countBefore - 1, "removing ink drops annotation count by 1")
+
+        return passed ? 0 : 1
+    }
+
+    static func runUITest(pdfPath: String, outDir: String) -> Int32 {
+        var passed = true
+        func check(_ cond: Bool, _ label: String) {
+            if cond {
+                print("PASS: \(label)")
+            } else {
+                print("FAIL: \(label)")
+                passed = false
+            }
+        }
+
+        let outURL = URL(fileURLWithPath: outDir, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+        } catch {
+            print("FAIL: create outDir \(error)")
+            return 1
+        }
+
+        func pump(_ seconds: TimeInterval = 0.08) {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: seconds))
+        }
+
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.regular)
+        app.finishLaunching()
+        pump(0.15)
+
+        let pdfURL = URL(fileURLWithPath: pdfPath)
+        var openedDoc: PDFDoc?
+        var openErr: Error?
+        var completed = false
+
+        NSDocumentController.shared.openDocument(withContentsOf: pdfURL, display: true) { doc, _, err in
+            openedDoc = doc as? PDFDoc
+            openErr = err
+            completed = true
+        }
+        let deadline = Date(timeIntervalSinceNow: 5.0)
+        while !completed && Date() < deadline {
+            pump(0.05)
+        }
+
+        check(openErr == nil, "openDocument completed without error (\(openErr?.localizedDescription ?? "ok"))")
+        guard let doc = openedDoc, let pdf = doc.pdf, let page0 = pdf.page(at: 0) else {
+            print("FAIL: openedDoc or page0 missing")
+            return 1
+        }
+
+        check(doc.windowControllers.count == 1, "PDFDoc has 1 windowController (got \(doc.windowControllers.count))")
+        guard let wc = doc.windowControllers.first as? DocumentWindowController, let window = wc.window else {
+            print("FAIL: DocumentWindowController or NSWindow missing")
+            return 1
+        }
+
+        window.makeKeyAndOrderFront(nil)
+        app.activate(ignoringOtherApps: true)
+        window.layoutIfNeeded()
+        pump(0.35)
+
+        check(window.isVisible, "document window is visible")
+        check(window.frame.width >= 800, "document window width >= 800 (got \(window.frame.width))")
+        check(wc.sidebarWidth >= 120, "thumbnail sidebar width >= 120 (got \(wc.sidebarWidth))")
+
+        let pdfView = wc.annotatingPDFView
+        check(pdfView.document != nil, "pdfView.document is loaded")
+
+        // 0. Toolbar has 7 tools (no Mouse button), default Mouse mode + tap-again deselect + universal zoom
+        check(Tool.toolbarTools.count == 7 && !Tool.toolbarTools.contains(.select), "toolbar has 7 annotation tools and no Mouse button")
+        check(ToolState.shared.tool == .select, "default tool is Mouse / Select")
+        wc.toolbar.simulateToolSegmentTap(.pen)
+        check(ToolState.shared.tool == .pen, "tapping Pen activates Pen tool")
+        wc.toolbar.simulateToolSegmentTap(.pen)
+        check(ToolState.shared.tool == .select, "tapping active Pen again deselects to Mouse / Select")
+
+        ToolState.shared.tool = .pen
+        let initialScale = pdfView.scaleFactor
+        let winCenter = NSPoint(x: window.frame.width * 0.5, y: window.frame.height * 0.5)
+        pdfView.zoom(by: 1.8, centeredAtWindowPoint: winCenter)
+        pump(0.15)
+        let zoomedInScale = pdfView.scaleFactor
+        check(zoomedInScale > initialScale * 1.4, "universal zoom-in works while Pen tool is active (\(initialScale) -> \(zoomedInScale))")
+        pdfView.zoom(by: 0.6, centeredAtWindowPoint: winCenter)
+        pump(0.15)
+        check(pdfView.scaleFactor < zoomedInScale * 0.75, "universal zoom-out works while Pen tool is active (\(zoomedInScale) -> \(pdfView.scaleFactor))")
+        let pageBounds = page0.bounds(for: .mediaBox)
+        pdfView.autoScales = true
+        pdfView.go(to: CGRect(x: 0, y: pageBounds.height - 200, width: pageBounds.width, height: 200), on: page0)
+        pump(0.15)
+
+        func sendDrag(from startPagePt: CGPoint, to endPagePt: CGPoint, steps: Int = 6) {
+            let startWin = pdfView.convert(pdfView.convert(startPagePt, from: page0), to: nil)
+            let endWin = pdfView.convert(pdfView.convert(endPagePt, from: page0), to: nil)
+            let t0 = ProcessInfo.processInfo.systemUptime
+            if let down = NSEvent.mouseEvent(
+                with: .leftMouseDown,
+                location: startWin,
+                modifierFlags: [],
+                timestamp: t0,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 100,
+                clickCount: 1,
+                pressure: 1
+            ) {
+                window.sendEvent(down)
+            }
+            for i in 1...steps {
+                let frac = CGFloat(i) / CGFloat(steps)
+                let pt = NSPoint(
+                    x: startWin.x + (endWin.x - startWin.x) * frac,
+                    y: startWin.y + (endWin.y - startWin.y) * frac
+                )
+                if let drag = NSEvent.mouseEvent(
+                    with: .leftMouseDragged,
+                    location: pt,
+                    modifierFlags: [],
+                    timestamp: t0 + Double(i) * 0.01,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 100,
+                    clickCount: 1,
+                    pressure: 1
+                ) {
+                    window.sendEvent(drag)
+                }
+            }
+            if let up = NSEvent.mouseEvent(
+                with: .leftMouseUp,
+                location: endWin,
+                modifierFlags: [],
+                timestamp: t0 + Double(steps + 1) * 0.01,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 100,
+                clickCount: 1,
+                pressure: 1
+            ) {
+                window.sendEvent(up)
+            }
+            pump(0.1)
+        }
+
+        // 1. Highlight "Bayes Theorem"
+        ToolState.shared.tool = .highlight
+        ToolState.shared.setColor(.systemYellow, for: .highlight)
+        if let sel = pdf.findString("Bayes Theorem", withOptions: []).first {
+            let b = sel.bounds(for: page0)
+            sendDrag(from: CGPoint(x: b.minX + 2, y: b.midY), to: CGPoint(x: b.maxX - 2, y: b.midY))
+        }
+        check(page0.annotations.contains { $0.type == "Highlight" }, "Highlight tool added Highlight annotation via mouse drag")
+        check(doc.isDocumentEdited, "document is marked edited after Highlight")
+
+        // 2. Underline "Chapter 1"
+        ToolState.shared.tool = .underline
+        ToolState.shared.setColor(.systemRed, for: .underline)
+        if let sel = pdf.findString("Chapter 1", withOptions: []).first {
+            let b = sel.bounds(for: page0)
+            sendDrag(from: CGPoint(x: b.minX + 2, y: b.midY), to: CGPoint(x: b.maxX - 2, y: b.midY))
+        }
+        check(page0.annotations.contains { $0.type == "Underline" }, "Underline tool added Underline annotation via mouse drag")
+
+        // 3. Strikethrough "Marks: 100/10=10"
+        ToolState.shared.tool = .strike
+        ToolState.shared.setColor(.systemRed, for: .strike)
+        if let sel = pdf.findString("Marks: 100/10=10", withOptions: []).first {
+            let b = sel.bounds(for: page0)
+            sendDrag(from: CGPoint(x: b.minX + 2, y: b.midY), to: CGPoint(x: b.maxX - 2, y: b.midY))
+        }
+        check(page0.annotations.contains { $0.type == "StrikeOut" }, "Strikethrough tool added StrikeOut annotation via mouse drag")
+
+        // 4. Curved Pen stroke (red, 5pt) to test smooth Bézier rendering
+        let penY = pageBounds.height - 320
+        ToolState.shared.tool = .pen
+        ToolState.shared.setColor(NSColor(srgbRed: 0.92, green: 0.16, blue: 0.16, alpha: 1.0), for: .pen)
+        ToolState.shared.setSize(5, for: .pen)
+        do {
+            let curvePts = (0...10).map { i -> CGPoint in
+                let t = CGFloat(i) / 10.0
+                return CGPoint(x: 90 + t * 150, y: penY + sin(t * .pi) * 18.0)
+            }
+            let winPts = curvePts.map { pdfView.convert(pdfView.convert($0, from: page0), to: nil) }
+            let t0 = ProcessInfo.processInfo.systemUptime
+            if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: winPts[0], modifierFlags: [], timestamp: t0, windowNumber: window.windowNumber, context: nil, eventNumber: 150, clickCount: 1, pressure: 1) {
+                window.sendEvent(down)
+            }
+            for (idx, wp) in winPts.dropFirst().enumerated() {
+                if let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: wp, modifierFlags: [], timestamp: t0 + Double(idx + 1) * 0.01, windowNumber: window.windowNumber, context: nil, eventNumber: 150, clickCount: 1, pressure: 1) {
+                    window.sendEvent(drag)
+                }
+            }
+            if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: winPts.last!, modifierFlags: [], timestamp: t0 + 0.15, windowNumber: window.windowNumber, context: nil, eventNumber: 150, clickCount: 1, pressure: 1) {
+                window.sendEvent(up)
+            }
+            pump(0.1)
+        }
+        let inkCountAfterPen = page0.annotations.filter { $0.type == "Ink" }.count
+        check(inkCountAfterPen == 1, "Pen tool added 1 Ink annotation via mouse drag (got \(inkCountAfterPen))")
+
+        // 5. Marker stroke (green, 20pt)
+        let markerY = pageBounds.height - 355
+        ToolState.shared.tool = .marker
+        ToolState.shared.setColor(NSColor(srgbRed: 0.15, green: 0.72, blue: 0.30, alpha: 1.0), for: .marker)
+        ToolState.shared.setSize(20, for: .marker)
+        sendDrag(from: CGPoint(x: 90, y: markerY), to: CGPoint(x: 260, y: markerY))
+        let inkCountAfterMarker = page0.annotations.filter { $0.type == "Ink" }.count
+        check(inkCountAfterMarker == 2, "Marker tool added 2nd Ink annotation via mouse drag (got \(inkCountAfterMarker))")
+
+        // 6. Inline Transparent Text Box + Edit + Drag + Undo/Redo
+        func sendClick(atPagePoint pt: CGPoint) {
+            let winPt = pdfView.convert(pdfView.convert(pt, from: page0), to: nil)
+            let t0 = ProcessInfo.processInfo.systemUptime
+            if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: t0, windowNumber: window.windowNumber, context: nil, eventNumber: 200, clickCount: 1, pressure: 1) {
+                window.sendEvent(down)
+            }
+            if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: t0 + 0.02, windowNumber: window.windowNumber, context: nil, eventNumber: 200, clickCount: 1, pressure: 1) {
+                window.sendEvent(up)
+            }
+            pump(0.1)
+        }
+
+        func sendReturnKey(to view: NSView) {
+            let t0 = ProcessInfo.processInfo.systemUptime
+            if let keyEvt = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: t0, windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) {
+                view.keyDown(with: keyEvt)
+            }
+            pump(0.1)
+        }
+
+        ToolState.shared.tool = .text
+        ToolState.shared.setColor(NSColor(srgbRed: 0.10, green: 0.42, blue: 0.92, alpha: 1.0), for: .text)
+        ToolState.shared.setSize(18, for: .text)
+        let noteClickPt = CGPoint(x: 310, y: pageBounds.height - 320)
+        sendClick(atPagePoint: noteClickPt)
+        check(pdfView.activeInlineEditorForTest != nil, "clicking with Text tool opens transparent inline text box")
+        if let editor = pdfView.activeInlineEditorForTest {
+            check(!editor.drawsBackground, "inline text box is transparent")
+            editor.string = "Review Bayes formula!"
+            editor.didChangeText()
+            sendReturnKey(to: editor)
+        }
+        check(pdfView.activeInlineEditorForTest == nil, "pressing Return commits and closes inline text box")
+        guard let noteAnn = page0.annotations.last(where: { $0.type == "FreeText" }) else {
+            print("FAIL: FreeText annotation not created via inline editor")
+            return 1
+        }
+        check(noteAnn.contents == "Review Bayes formula!", "inline editor saved exact FreeText 'Review Bayes formula!'")
+
+        // Edit existing inline note by clicking it
+        sendClick(atPagePoint: CGPoint(x: noteAnn.bounds.midX, y: noteAnn.bounds.midY))
+        check(pdfView.activeInlineEditorForTest != nil, "clicking existing note re-opens inline editor")
+        if let editor = pdfView.activeInlineEditorForTest {
+            editor.string = "Review Bayes formula v2"
+            editor.didChangeText()
+            sendReturnKey(to: editor)
+        }
+        check(noteAnn.contents == "Review Bayes formula v2", "inline edit updated FreeText contents")
+        doc.undoManager?.undo()
+        pump(0.05)
+        check(noteAnn.contents == "Review Bayes formula!", "Undo restored original FreeText contents")
+
+        let boundsBeforeDrag = noteAnn.bounds
+        let dragFrom = CGPoint(x: boundsBeforeDrag.midX, y: boundsBeforeDrag.midY)
+        let dragTo = CGPoint(x: dragFrom.x + 45, y: dragFrom.y - 25)
+        sendDrag(from: dragFrom, to: dragTo)
+        let boundsAfterDrag = noteAnn.bounds
+        check(abs(boundsAfterDrag.minX - boundsBeforeDrag.minX - 45) < 5 && abs(boundsAfterDrag.minY - boundsBeforeDrag.minY + 25) < 5,
+              "Text Note dragged via mouse events (from \(boundsBeforeDrag.origin) to \(boundsAfterDrag.origin))")
+
+        doc.undoManager?.undo()
+        pump(0.05)
+        check(noteAnn.bounds.equalTo(boundsBeforeDrag), "Undo restored Text Note position")
+        doc.undoManager?.redo()
+        pump(0.05)
+        check(noteAnn.bounds.equalTo(boundsAfterDrag), "Redo re-applied Text Note move")
+
+        // 7a. Partial Eraser drag splits Pen stroke into 2 pieces + Undo
+        ToolState.shared.tool = .eraser
+        ToolState.shared.eraserMode = .partial
+        ToolState.shared.setSize(16, for: .eraser)
+        let inkBeforePartial = page0.annotations.filter { $0.type == "Ink" }.count
+        sendDrag(from: CGPoint(x: 165, y: penY + 28), to: CGPoint(x: 165, y: penY - 4))
+        let inkAfterPartial = page0.annotations.filter { $0.type == "Ink" }.count
+        check(inkAfterPartial == inkBeforePartial + 1, "Partial eraser split Pen stroke into 2 pieces (\(inkBeforePartial) -> \(inkAfterPartial))")
+        doc.undoManager?.undo()
+        pump(0.05)
+        check(page0.annotations.filter { $0.type == "Ink" }.count == inkBeforePartial, "Undo restored split Pen stroke (\(inkBeforePartial))")
+
+        // 7b. Whole Eraser drag deletes Pen stroke + Undo
+        let countBeforeErase = page0.annotations.count
+        ToolState.shared.eraserMode = .whole
+        sendDrag(from: CGPoint(x: 165, y: penY + 26), to: CGPoint(x: 165, y: penY + 6))
+        let countAfterErase = page0.annotations.count
+        check(countAfterErase == countBeforeErase - 1, "Whole eraser deleted Pen stroke via mouse drag (\(countBeforeErase) -> \(countAfterErase))")
+
+        doc.undoManager?.undo()
+        pump(0.05)
+        check(page0.annotations.count == countBeforeErase, "Undo restored whole-erased Pen stroke (\(page0.annotations.count))")
+
+        // 8. Crisp Retina Annotation Effect Layer check at 3x zoom + live window capture
+        ToolState.shared.tool = .select
+        pdfView.autoScales = false
+        pdfView.scaleFactor = 3.0
+        pdfView.go(to: CGRect(x: 80, y: penY - 80, width: 460, height: 180), on: page0)
+        pdfView.refreshAnnotationLayerScaleNow()
+        pump(0.4)
+
+        var effectScales: [CGFloat] = []
+        func collectEffectScales(_ layer: CALayer) {
+            if String(describing: type(of: layer)).contains("AnnotationEffect") {
+                effectScales.append(layer.contentsScale)
+            }
+            for sub in layer.sublayers ?? [] {
+                collectEffectScales(sub)
+            }
+        }
+        if let rootLayer = pdfView.documentView?.layer {
+            collectEffectScales(rootLayer)
+        }
+        check(!effectScales.isEmpty && effectScales.allSatisfy { $0 >= 2.0 }, "PDFPageLayerAnnotationEffect scales are Retina >= 2.0 (\(effectScales))")
+
+        let zoomedShotURL = outURL.appendingPathComponent("zoomed_live.png")
+        let capProc = Process()
+        capProc.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capProc.arguments = ["-l", "\(window.windowNumber)", zoomedShotURL.path]
+        try? capProc.run()
+        capProc.waitUntilExit()
+        check(FileManager.default.fileExists(atPath: zoomedShotURL.path), "wrote zoomed_live.png")
+
+        pdfView.autoScales = true
+        pump(0.2)
+
+        // Capture live NSWindow content view
+        if let contentView = window.contentView {
+            let cvBounds = contentView.bounds
+            if let rep = contentView.bitmapImageRepForCachingDisplay(in: cvBounds) {
+                contentView.cacheDisplay(in: cvBounds, to: rep)
+                if let png = rep.representation(using: .png, properties: [:]) {
+                    let capURL = outURL.appendingPathComponent("window_capture.png")
+                    try? png.write(to: capURL)
+                    check(FileManager.default.fileExists(atPath: capURL.path), "wrote window_capture.png")
+                }
+            }
+        }
+
+        // Save via NSDocument data(ofType:) -> reload -> render
+        let savedURL = outURL.appendingPathComponent("saved.pdf")
+        do {
+            let savedData = try doc.data(ofType: "com.adobe.pdf")
+            try savedData.write(to: savedURL)
+        } catch {
+            print("FAIL: doc.data(ofType:) failed: \(error)")
+            return 1
+        }
+        check(FileManager.default.fileExists(atPath: savedURL.path), "wrote saved.pdf via PDFDoc.data(ofType:)")
+
+        guard let reloaded = PDFDocument(url: savedURL), let rPage0 = reloaded.page(at: 0) else {
+            print("FAIL: reload saved.pdf")
+            return 1
+        }
+        check(rPage0.annotations.count == 6, "reloaded saved.pdf page 0 has all 6 annotations (got \(rPage0.annotations.count))")
+        check(rPage0.annotations.contains { $0.type == "FreeText" && $0.contents == "Review Bayes formula!" },
+              "reloaded saved.pdf preserves FreeText 'Review Bayes formula!'")
+
+        let savedRenderURL = outURL.appendingPathComponent("saved_render.png")
+        check(renderPageToPNG(rPage0, to: savedRenderURL, scale: 2.0), "rendered saved_render.png")
+
+        // 9. Multi-Tab System check: open saved.pdf as a 2nd document
+        let tabsBefore = window.tabGroup?.windows.count ?? 0
+        var tabCompleted = false
+        NSDocumentController.shared.openDocument(withContentsOf: savedURL, display: true) { _, _, _ in
+            tabCompleted = true
+        }
+        let tabDeadline = Date(timeIntervalSinceNow: 4.0)
+        while !tabCompleted && Date() < tabDeadline {
+            pump(0.05)
+        }
+        pump(0.3)
+        let tabsAfter = window.tabGroup?.windows.count ?? 0
+        check(tabsAfter == tabsBefore + 1 && tabsAfter >= 2, "opening 2nd PDF adds a tab in the same window (\(tabsBefore) -> \(tabsAfter))")
+        check(window.tabGroup?.isTabBarVisible == true, "tab bar is visible")
+
+        return passed ? 0 : 1
+    }
+
+    private static func renderPageToPNG(_ page: PDFPage, to url: URL, scale: CGFloat) -> Bool {
+        let pageBounds = page.bounds(for: .mediaBox)
+        let pxWidth = Int(pageBounds.width * scale)
+        let pxHeight = Int(pageBounds.height * scale)
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxWidth,
+            pixelsHigh: pxHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ), let renderCtx = NSGraphicsContext(bitmapImageRep: rep) else {
+            return false
+        }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = renderCtx
+        let cg = renderCtx.cgContext
+        cg.setFillColor(NSColor.white.cgColor)
+        cg.fill(CGRect(x: 0, y: 0, width: pxWidth, height: pxHeight))
+        cg.scaleBy(x: scale, y: scale)
+        page.draw(with: .mediaBox, to: cg)
+        NSGraphicsContext.restoreGraphicsState()
+
+        guard let pngData = rep.representation(using: .png, properties: [:]) else {
+            return false
+        }
+        do {
+            try pngData.write(to: url)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func drawText(_ text: String, at point: CGPoint, font: CTFont, in ctx: CGContext) {
+        let attr = NSAttributedString(
+            string: text,
+            attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): NSColor.black.cgColor
+            ]
+        )
+        let line = CTLineCreateWithAttributedString(attr)
+        ctx.textPosition = point
+        CTLineDraw(line, ctx)
+    }
+}

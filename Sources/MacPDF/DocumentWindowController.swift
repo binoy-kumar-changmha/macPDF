@@ -1,0 +1,299 @@
+import AppKit
+import PDFKit
+
+final class DocumentWindowController: NSWindowController, NSMenuItemValidation {
+    private let toolbarView = ToolBarView()
+    private let splitView = NSSplitView()
+    private let thumbnailView = PDFThumbnailView()
+    private let pdfView = AnnotatingPDFView()
+
+    private var toolObserverId: UUID?
+    private var pageObserver: NSObjectProtocol?
+    private var resignKeyObserver: NSObjectProtocol?
+    private var didConfigureTabbing = false
+
+    var annotatingPDFView: AnnotatingPDFView { pdfView }
+    var toolbar: ToolBarView { toolbarView }
+    var sidebarWidth: CGFloat { thumbnailView.frame.width }
+
+    init() {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        window.minSize = NSSize(width: 880, height: 500)
+        window.center()
+        window.setFrameAutosaveName("MacPDFWindow")
+        window.tabbingMode = .preferred
+        window.tabbingIdentifier = "MacPDFDocumentTab"
+
+        super.init(window: window)
+        setupUI()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var document: AnyObject? {
+        didSet {
+            if let doc = document as? PDFDoc {
+                loadPDF(from: doc)
+            }
+        }
+    }
+
+    deinit {
+        if let id = toolObserverId {
+            ToolState.shared.removeObserver(id)
+        }
+        if let obs = pageObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = resignKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    private func setupUI() {
+        guard let contentView = window?.contentView else { return }
+
+        toolbarView.translatesAutoresizingMaskIntoConstraints = false
+        splitView.translatesAutoresizingMaskIntoConstraints = false
+        splitView.isVertical = true
+        splitView.dividerStyle = .thin
+
+        contentView.addSubview(toolbarView)
+        contentView.addSubview(splitView)
+
+        NSLayoutConstraint.activate([
+            toolbarView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            toolbarView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            toolbarView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+
+            splitView.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
+            splitView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            splitView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            splitView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+        ])
+
+        thumbnailView.frame = NSRect(x: 0, y: 0, width: 160, height: 800)
+        thumbnailView.translatesAutoresizingMaskIntoConstraints = false
+        thumbnailView.thumbnailSize = NSSize(width: 110, height: 140)
+        thumbnailView.backgroundColor = .windowBackgroundColor
+        thumbnailView.pdfView = pdfView
+
+        let thumbMin = thumbnailView.widthAnchor.constraint(greaterThanOrEqualToConstant: 140)
+        let thumbMax = thumbnailView.widthAnchor.constraint(lessThanOrEqualToConstant: 240)
+        let thumbPref = thumbnailView.widthAnchor.constraint(equalToConstant: 160)
+        thumbPref.priority = .defaultHigh
+        NSLayoutConstraint.activate([thumbMin, thumbMax, thumbPref])
+
+        pdfView.autoScales = true
+        pdfView.minScaleFactor = 0.25
+        pdfView.maxScaleFactor = 10.0
+        pdfView.displayMode = .singlePageContinuous
+        pdfView.displaysPageBreaks = true
+        pdfView.backgroundColor = .underPageBackgroundColor
+
+        splitView.addArrangedSubview(thumbnailView)
+        splitView.addArrangedSubview(pdfView)
+        splitView.setHoldingPriority(.defaultHigh, forSubviewAt: 0)
+        splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
+
+        toolbarView.onSidebar = { [weak self] in self?.toggleSidebarAction(nil) }
+        toolbarView.onZoomIn = { [weak self] in self?.zoomInAction(nil) }
+        toolbarView.onZoomOut = { [weak self] in self?.zoomOutAction(nil) }
+        toolbarView.onFit = { [weak self] in self?.zoomFitAction(nil) }
+
+        toolObserverId = ToolState.shared.addObserver { [weak self] in
+            self?.pdfView.applyPendingSelectionForToolChange()
+        }
+
+        pageObserver = NotificationCenter.default.addObserver(
+            forName: .PDFViewPageChanged,
+            object: pdfView,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updatePageLabel()
+        }
+
+        if let win = window {
+            resignKeyObserver = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification,
+                object: win,
+                queue: .main
+            ) { [weak self] _ in
+                self?.pdfView.cancelActiveInteractionsOnly()
+            }
+        }
+    }
+
+    private func loadPDF(from doc: PDFDoc) {
+        pdfView.resetTransientState()
+        pdfView.document = doc.pdf
+        pdfView.docUndo = doc.undoManager
+        window?.makeFirstResponder(pdfView)
+        updatePageLabel()
+
+        if let pdf = doc.pdf, pdf.isLocked {
+            DispatchQueue.main.async { [weak self] in
+                self?.promptForPassword()
+            }
+        }
+    }
+
+    func reloadDocument() {
+        if let doc = document as? PDFDoc {
+            loadPDF(from: doc)
+        }
+    }
+
+    private func promptForPassword(errorMessage: String? = nil) {
+        guard let pdf = (document as? PDFDoc)?.pdf, pdf.isLocked else { return }
+        guard let win = window else { return }
+
+        let alert = NSAlert()
+        alert.messageText = "Password Required"
+        alert.informativeText = errorMessage ?? "This PDF is locked. Enter the password to view and annotate it."
+        alert.addButton(withTitle: "Unlock")
+        alert.addButton(withTitle: "Cancel")
+
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        alert.accessoryView = field
+        alert.layout()
+        alert.window.initialFirstResponder = field
+
+        alert.beginSheetModal(for: win) { [weak self] response in
+            guard let self = self else { return }
+            if response == .alertFirstButtonReturn {
+                if pdf.unlock(withPassword: field.stringValue) {
+                    self.pdfView.document = pdf
+                    self.updatePageLabel()
+                } else {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.promptForPassword(errorMessage: "Incorrect password. Please try again.")
+                    }
+                }
+            } else {
+                (self.document as? NSDocument)?.close()
+            }
+        }
+    }
+
+    private func updatePageLabel() {
+        guard let pdf = pdfView.document, pdf.pageCount > 0 else {
+            toolbarView.setPageText("Page 0 of 0")
+            return
+        }
+        let currentIdx: Int
+        if let current = pdfView.currentPage {
+            let idx = pdf.index(for: current)
+            currentIdx = (idx == NSNotFound) ? 1 : (idx + 1)
+        } else {
+            currentIdx = 1
+        }
+        toolbarView.setPageText("Page \(currentIdx) of \(pdf.pageCount)")
+    }
+
+    // MARK: - Tabbing
+
+    override func showWindow(_ sender: Any?) {
+        guard let win = window else {
+            super.showWindow(sender)
+            return
+        }
+        if !didConfigureTabbing {
+            didConfigureTabbing = true
+            let existingHost = NSApp.orderedWindows.first {
+                $0 !== win &&
+                $0.isVisible &&
+                $0.windowController is DocumentWindowController &&
+                $0.tabbingIdentifier == "MacPDFDocumentTab"
+            }
+            if let host = existingHost {
+                host.addTabbedWindow(win, ordered: .above)
+                win.makeKeyAndOrderFront(sender)
+                return
+            }
+            super.showWindow(sender)
+            if win.tabGroup?.isTabBarVisible == false {
+                win.toggleTabBar(nil)
+            }
+            return
+        }
+        super.showWindow(sender)
+    }
+
+    override func newWindowForTab(_ sender: Any?) {
+        NSDocumentController.shared.openDocument(nil)
+    }
+
+    // MARK: - Actions
+
+    @objc func selectToolFromMenu(_ sender: NSMenuItem) {
+        guard let tool = Tool(rawValue: sender.tag) else { return }
+        if tool == ToolState.shared.tool && tool != .select {
+            ToolState.shared.tool = .select
+        } else {
+            ToolState.shared.tool = tool
+        }
+    }
+
+    @objc func deselectToolAction(_ sender: Any?) {
+        ToolState.shared.tool = .select
+    }
+
+    @objc func zoomInAction(_ sender: Any?) {
+        pdfView.zoomIn(sender)
+        pdfView.scheduleRefreshAnnotationLayerScale()
+    }
+
+    @objc func zoomOutAction(_ sender: Any?) {
+        pdfView.zoomOut(sender)
+        pdfView.scheduleRefreshAnnotationLayerScale()
+    }
+
+    @objc func zoomFitAction(_ sender: Any?) {
+        pdfView.autoScales = true
+        pdfView.scheduleRefreshAnnotationLayerScale()
+    }
+
+    @objc func toggleSidebarAction(_ sender: Any?) {
+        thumbnailView.isHidden.toggle()
+        splitView.adjustSubviews()
+    }
+
+    @objc func nextPageAction(_ sender: Any?) {
+        pdfView.goToNextPage(sender)
+    }
+
+    @objc func prevPageAction(_ sender: Any?) {
+        pdfView.goToPreviousPage(sender)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        let unlocked = (pdfView.document != nil) && !(pdfView.document?.isLocked ?? true)
+        switch menuItem.action {
+        case #selector(selectToolFromMenu(_:)):
+            menuItem.state = (menuItem.tag == ToolState.shared.tool.rawValue) ? .on : .off
+            return unlocked
+        case #selector(deselectToolAction(_:)):
+            return unlocked && ToolState.shared.tool != .select
+        case #selector(zoomInAction(_:)):
+            return unlocked && pdfView.canZoomIn
+        case #selector(zoomOutAction(_:)):
+            return unlocked && pdfView.canZoomOut
+        case #selector(zoomFitAction(_:)), #selector(toggleSidebarAction(_:)):
+            return unlocked
+        case #selector(nextPageAction(_:)):
+            return unlocked && pdfView.canGoToNextPage
+        case #selector(prevPageAction(_:)):
+            return unlocked && pdfView.canGoToPreviousPage
+        default:
+            return true
+        }
+    }
+}
