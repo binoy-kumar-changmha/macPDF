@@ -8,7 +8,9 @@ enum AnnotationFactory {
         "Underline",
         "StrikeOut",
         "FreeText",
-        "Text"
+        "Text",
+        "Square",
+        "Circle"
     ]
 
     static func smoothInkPoints(_ raw: [CGPoint]) -> [CGPoint] {
@@ -76,12 +78,13 @@ enum AnnotationFactory {
         return smooth
     }
 
-    static func ink(points: [CGPoint], width: CGFloat, color: NSColor) -> PDFAnnotation? {
+    static func ink(points: [CGPoint], width: CGFloat, color: NSColor, isMarker: Bool = false) -> PDFAnnotation? {
         let normalized = smoothInkPoints(points)
-        return inkRaw(points: normalized, width: width, color: color)
+        let tag = isMarker ? "\(MacPDFAnnotationTag.highlightMarkerPrefix)\(UUID().uuidString)" : nil
+        return inkRaw(points: normalized, width: width, color: color, tag: tag)
     }
 
-    static func inkRaw(points: [CGPoint], width: CGFloat, color: NSColor) -> PDFAnnotation? {
+    static func inkRaw(points: [CGPoint], width: CGFloat, color: NSColor, tag: String? = nil) -> PDFAnnotation? {
         guard !points.isEmpty else { return nil }
         let normalized: [CGPoint] = (points.count == 1)
             ? [points[0], CGPoint(x: points[0].x + 0.1, y: points[0].y + 0.1)]
@@ -117,36 +120,293 @@ enum AnnotationFactory {
             path.line(to: CGPoint(x: pt.x - origin.x, y: pt.y - origin.y))
         }
 
-        let annotation = PDFAnnotation(bounds: bounds, forType: .ink, withProperties: nil)
+        let annotation: PDFAnnotation = (tag != nil)
+            ? CurvedArrowAnnotation(bounds: bounds, forType: .ink, withProperties: nil)
+            : PDFAnnotation(bounds: bounds, forType: .ink, withProperties: nil)
         annotation.add(path)
         let border = PDFBorder()
         border.lineWidth = width
         annotation.border = border
         annotation.color = color
+        if let tag = tag {
+            annotation.setValue(tag, forAnnotationKey: MacPDFAnnotationTag.nameKey)
+        }
         return annotation
+    }
+
+    static func markup(rects: [CGRect], on page: PDFPage, type: PDFAnnotationSubtype, color: NSColor) -> [(PDFPage, PDFAnnotation)] {
+        var results: [(PDFPage, PDFAnnotation)] = []
+        let effectiveColor = (type == .highlight) ? color.withAlphaComponent(0.65) : color.withAlphaComponent(1.0)
+        for r in rects {
+            guard !r.isEmpty, r.width >= 1.0, r.height >= 1.0 else { continue }
+            let annotation = PDFAnnotation(bounds: r, forType: type, withProperties: nil)
+            annotation.color = effectiveColor
+            annotation.quadrilateralPoints = [
+                NSValue(point: NSPoint(x: 0, y: r.height)),
+                NSValue(point: NSPoint(x: r.width, y: r.height)),
+                NSValue(point: NSPoint(x: 0, y: 0)),
+                NSValue(point: NSPoint(x: r.width, y: 0))
+            ]
+            results.append((page, annotation))
+        }
+        return results
     }
 
     static func markup(selection: PDFSelection, type: PDFAnnotationSubtype, color: NSColor) -> [(PDFPage, PDFAnnotation)] {
         var results: [(PDFPage, PDFAnnotation)] = []
-        let lineSelections = selection.selectionsByLine()
-        let effectiveColor = (type == .highlight) ? color.withAlphaComponent(0.5) : color.withAlphaComponent(1.0)
-
-        for sel in lineSelections {
+        for sel in selection.selectionsByLine() {
             for page in sel.pages {
                 let r = sel.bounds(for: page)
-                guard !r.isEmpty, r.width >= 1.0, r.height >= 1.0 else { continue }
-                let annotation = PDFAnnotation(bounds: r, forType: type, withProperties: nil)
-                annotation.color = effectiveColor
-                annotation.quadrilateralPoints = [
-                    NSValue(point: NSPoint(x: 0, y: r.height)),
-                    NSValue(point: NSPoint(x: r.width, y: r.height)),
-                    NSValue(point: NSPoint(x: 0, y: 0)),
-                    NSValue(point: NSPoint(x: r.width, y: 0))
-                ]
-                results.append((page, annotation))
+                results.append(contentsOf: markup(rects: [r], on: page, type: type, color: color))
             }
         }
         return results
+    }
+
+    // MARK: - Multiply-Blended Resizable Shapes & Smooth Curved Arrows
+
+    static func shape(kind: ShapeKind, bounds: CGRect, borderWidth: CGFloat, color: NSColor, highlightFill: Bool) -> PDFAnnotation {
+        let subtype: PDFAnnotationSubtype = (kind == .circle) ? .circle : .square
+        let annotation = MultiplyShapeAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
+        let border = PDFBorder()
+        let lw = highlightFill ? max(0, borderWidth) : max(1.0, borderWidth)
+        border.lineWidth = lw
+        annotation.border = border
+
+        if highlightFill {
+            annotation.color = color.withAlphaComponent(0.95)
+            annotation.interiorColor = color.withAlphaComponent(0.55)
+            let prefix = (kind == .circle) ? MacPDFAnnotationTag.highlightCirclePrefix : MacPDFAnnotationTag.highlightBoxPrefix
+            annotation.setValue("\(prefix)\(UUID().uuidString)", forAnnotationKey: MacPDFAnnotationTag.nameKey)
+        } else {
+            annotation.color = color.withAlphaComponent(1.0)
+            annotation.interiorColor = .clear
+            let prefix = (kind == .circle) ? MacPDFAnnotationTag.outlineCirclePrefix : MacPDFAnnotationTag.outlineBoxPrefix
+            annotation.setValue("\(prefix)\(UUID().uuidString)", forAnnotationKey: MacPDFAnnotationTag.nameKey)
+        }
+        return annotation
+    }
+
+    static func smoothArrowPath(_ raw: [CGPoint]) -> [CGPoint] {
+        guard raw.count >= 2 else { return raw }
+
+        var pts = raw
+        if pts.count >= 3 {
+            let a = pts[pts.count - 3]
+            let b = pts[pts.count - 2]
+            let c = pts[pts.count - 1]
+            let v1 = CGPoint(x: b.x - a.x, y: b.y - a.y)
+            let v2 = CGPoint(x: c.x - b.x, y: c.y - b.y)
+            if hypot(v2.x, v2.y) < 3.0 && (v1.x * v2.x + v1.y * v2.y) < 0 {
+                pts.removeLast()
+            }
+        }
+
+        var totalLen: CGFloat = 0
+        for i in 0..<(pts.count - 1) {
+            totalLen += hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y)
+        }
+        guard totalLen >= 1.0 else { return pts }
+
+        // Ramer-Douglas-Peucker simplification removes hand wobble while keeping intentional curves
+        let epsilon = max(3.5, min(18.0, totalLen * 0.04))
+        let simplified = rdpSimplify(pts, epsilon: epsilon)
+
+        if simplified.count <= 2 {
+            let p0 = simplified[0]
+            let p1 = simplified[simplified.count - 1]
+            let segLen = hypot(p1.x - p0.x, p1.y - p0.y)
+            let steps = max(2, min(40, Int(ceil(segLen / 4.0))))
+            return (0...steps).map { i in
+                let t = CGFloat(i) / CGFloat(steps)
+                return CGPoint(x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t)
+            }
+        }
+
+        var curved = catmullRomSpline(simplified)
+        if simplified.count >= 4 {
+            curved = chaikinPass(curved)
+        }
+        return curved
+    }
+
+    static func arrowGeometry(from rawPoints: [CGPoint], width: CGFloat) -> (shaft: [CGPoint], tip: CGPoint, wingL: CGPoint, wingR: CGPoint)? {
+        let shaft = smoothArrowPath(rawPoints)
+        guard shaft.count >= 2, let tip = shaft.last else { return nil }
+
+        var totalLen: CGFloat = 0
+        for i in 0..<(shaft.count - 1) {
+            totalLen += hypot(shaft[i + 1].x - shaft[i].x, shaft[i + 1].y - shaft[i].y)
+        }
+        guard totalLen >= 4.0 else { return nil }
+
+        let lookback = min(totalLen * 0.35, max(10.0, width * 3.5))
+        var acc: CGFloat = 0
+        var anchor = shaft[0]
+        for i in stride(from: shaft.count - 1, through: 1, by: -1) {
+            let seg = hypot(shaft[i].x - shaft[i - 1].x, shaft[i].y - shaft[i - 1].y)
+            acc += seg
+            if acc >= lookback {
+                anchor = shaft[i - 1]
+                break
+            }
+        }
+
+        let dx = tip.x - anchor.x
+        let dy = tip.y - anchor.y
+        let dirLen = hypot(dx, dy)
+        guard dirLen > 1e-4 else { return nil }
+        let angle = atan2(dy, dx)
+
+        let headLen = min(totalLen * 0.45, max(12.0, width * 3.8))
+        let halfAngle: CGFloat = 0.471 // ~27 degrees
+        let wingL = CGPoint(
+            x: tip.x - headLen * cos(angle - halfAngle),
+            y: tip.y - headLen * sin(angle - halfAngle)
+        )
+        let wingR = CGPoint(
+            x: tip.x - headLen * cos(angle + halfAngle),
+            y: tip.y - headLen * sin(angle + halfAngle)
+        )
+
+        // Shorten shaft tip slightly inside the arrowhead base so round line cap never pokes past the sharp tip
+        let trimBack = min(headLen * 0.55, totalLen * 0.25)
+        var trimmedShaft = shaft
+        if trimmedShaft.count >= 2 {
+            trimmedShaft[trimmedShaft.count - 1] = CGPoint(
+                x: tip.x - trimBack * cos(angle),
+                y: tip.y - trimBack * sin(angle)
+            )
+        }
+
+        return (shaft: trimmedShaft, tip: tip, wingL: wingL, wingR: wingR)
+    }
+
+    static func curvedArrow(points: [CGPoint], width: CGFloat, color: NSColor) -> PDFAnnotation? {
+        let lw = max(1.5, width)
+        guard let geom = arrowGeometry(from: points, width: lw) else { return nil }
+
+        let allPts = geom.shaft + [geom.wingL, geom.tip, geom.wingR]
+        var minX = CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+        for pt in allPts {
+            minX = min(minX, pt.x)
+            minY = min(minY, pt.y)
+            maxX = max(maxX, pt.x)
+            maxY = max(maxY, pt.y)
+        }
+
+        let pad = lw / 2.0 + 4.0
+        let bounds = CGRect(
+            x: minX - pad,
+            y: minY - pad,
+            width: (maxX - minX) + pad * 2.0,
+            height: (maxY - minY) + pad * 2.0
+        )
+        let origin = bounds.origin
+
+        let shaftPath = NSBezierPath()
+        shaftPath.lineCapStyle = .round
+        shaftPath.lineJoinStyle = .round
+        shaftPath.lineWidth = lw
+        shaftPath.move(to: CGPoint(x: geom.shaft[0].x - origin.x, y: geom.shaft[0].y - origin.y))
+        for pt in geom.shaft.dropFirst() {
+            shaftPath.line(to: CGPoint(x: pt.x - origin.x, y: pt.y - origin.y))
+        }
+
+        let headPath = NSBezierPath()
+        headPath.lineCapStyle = .round
+        headPath.lineJoinStyle = .round
+        headPath.lineWidth = lw
+        headPath.move(to: CGPoint(x: geom.wingL.x - origin.x, y: geom.wingL.y - origin.y))
+        headPath.line(to: CGPoint(x: geom.tip.x - origin.x, y: geom.tip.y - origin.y))
+        headPath.line(to: CGPoint(x: geom.wingR.x - origin.x, y: geom.wingR.y - origin.y))
+
+        let annotation = CurvedArrowAnnotation(bounds: bounds, forType: .ink, withProperties: nil)
+        annotation.add(shaftPath)
+        annotation.add(headPath)
+        let border = PDFBorder()
+        border.lineWidth = lw
+        annotation.border = border
+        annotation.color = color.withAlphaComponent(1.0)
+        annotation.setValue("\(MacPDFAnnotationTag.arrowPrefix)\(UUID().uuidString)", forAnnotationKey: MacPDFAnnotationTag.nameKey)
+        return annotation
+    }
+
+    private static func rdpSimplify(_ pts: [CGPoint], epsilon: CGFloat) -> [CGPoint] {
+        guard pts.count >= 3 else { return pts }
+        let start = pts[0]
+        let end = pts[pts.count - 1]
+        var maxDist: CGFloat = 0
+        var maxIdx = 0
+        for i in 1..<(pts.count - 1) {
+            let d = distanceToSegment(pts[i], a: start, b: end)
+            if d > maxDist {
+                maxDist = d
+                maxIdx = i
+            }
+        }
+        if maxDist > epsilon {
+            let left = rdpSimplify(Array(pts[0...maxIdx]), epsilon: epsilon)
+            let right = rdpSimplify(Array(pts[maxIdx..<pts.count]), epsilon: epsilon)
+            return Array(left.dropLast()) + right
+        }
+        return [start, end]
+    }
+
+    private static func catmullRomSpline(_ control: [CGPoint]) -> [CGPoint] {
+        guard control.count >= 3 else { return control }
+        let firstGhost = CGPoint(x: 2 * control[0].x - control[1].x, y: 2 * control[0].y - control[1].y)
+        let last = control[control.count - 1]
+        let prev = control[control.count - 2]
+        let lastGhost = CGPoint(x: 2 * last.x - prev.x, y: 2 * last.y - prev.y)
+        let padded = [firstGhost] + control + [lastGhost]
+
+        var out: [CGPoint] = [control[0]]
+        for i in 1..<(padded.count - 2) {
+            let p0 = padded[i - 1]
+            let p1 = padded[i]
+            let p2 = padded[i + 1]
+            let p3 = padded[i + 2]
+
+            let t0: CGFloat = 0
+            let t1 = t0 + pow(max(1e-3, hypot(p1.x - p0.x, p1.y - p0.y)), 0.5)
+            let t2 = t1 + pow(max(1e-3, hypot(p2.x - p1.x, p2.y - p1.y)), 0.5)
+            let t3 = t2 + pow(max(1e-3, hypot(p3.x - p2.x, p3.y - p2.y)), 0.5)
+
+            let segLen = hypot(p2.x - p1.x, p2.y - p1.y)
+            let steps = max(4, min(28, Int(ceil(segLen / 2.0))))
+            for s in 1...steps {
+                let t = t1 + (t2 - t1) * (CGFloat(s) / CGFloat(steps))
+                let a1 = lerpPt(p0, p1, (t - t0) / (t1 - t0))
+                let a2 = lerpPt(p1, p2, (t - t1) / (t2 - t1))
+                let a3 = lerpPt(p2, p3, (t - t2) / (t3 - t2))
+                let b1 = lerpPt(a1, a2, (t - t0) / (t2 - t0))
+                let b2 = lerpPt(a2, a3, (t - t1) / (t3 - t1))
+                let c = lerpPt(b1, b2, (t - t1) / (t2 - t1))
+                out.append(c)
+            }
+        }
+        return out
+    }
+
+    private static func chaikinPass(_ pts: [CGPoint]) -> [CGPoint] {
+        guard pts.count >= 3 else { return pts }
+        var res: [CGPoint] = [pts[0]]
+        for i in 0..<(pts.count - 1) {
+            let p0 = pts[i]
+            let p1 = pts[i + 1]
+            res.append(CGPoint(x: 0.75 * p0.x + 0.25 * p1.x, y: 0.75 * p0.y + 0.25 * p1.y))
+            res.append(CGPoint(x: 0.25 * p0.x + 0.75 * p1.x, y: 0.25 * p0.y + 0.75 * p1.y))
+        }
+        res.append(pts[pts.count - 1])
+        return res
+    }
+
+    private static func lerpPt(_ a: CGPoint, _ b: CGPoint, _ t: CGFloat) -> CGPoint {
+        CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
     }
 
     static func measureFreeTextBounds(text: String, fontSize: CGFloat, topLeft: CGPoint) -> CGRect {
@@ -363,8 +623,12 @@ enum AnnotationFactory {
         guard didCut else {
             return (false, [])
         }
+        let existingTag = MacPDFAnnotationTag.tag(annotation)
+        let markerTag: String? = existingTag.hasPrefix(MacPDFAnnotationTag.highlightMarkerPrefix)
+            ? "\(MacPDFAnnotationTag.highlightMarkerPrefix)\(UUID().uuidString)"
+            : nil
         let replacements = survivingPolylines.compactMap {
-            inkRaw(points: $0, width: lineWidth, color: annotation.color)
+            inkRaw(points: $0, width: lineWidth, color: annotation.color, tag: markerTag)
         }
         return (true, replacements)
     }

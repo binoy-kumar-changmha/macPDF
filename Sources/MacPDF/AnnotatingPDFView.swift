@@ -49,6 +49,18 @@ final class AnnotatingPDFView: PDFView {
         var color: NSColor
     }
 
+    enum ResizeHandle: CaseIterable {
+        case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
+    }
+
+    private enum ShapeInteraction {
+        case none
+        case drawingBoxOrCircle(page: PDFPage, start: CGPoint, current: CGPoint, shift: Bool)
+        case drawingArrow(page: PDFPage, points: [CGPoint])
+        case moving(annotation: PDFAnnotation, page: PDFPage, startBounds: CGRect, startPoint: CGPoint, moved: Bool)
+        case resizing(annotation: PDFAnnotation, page: PDFPage, handle: ResizeHandle, startBounds: CGRect, startPoint: CGPoint, shift: Bool)
+    }
+
     private final class OverlayView: NSView {
         weak var owner: AnnotatingPDFView?
         private var trackingArea: NSTrackingArea?
@@ -150,6 +162,7 @@ final class AnnotatingPDFView: PDFView {
     private var strokePage: PDFPage?
     private var strokePoints: [CGPoint] = []
     private var markupStart: (page: PDFPage, point: CGPoint)?
+    private var ocrPreviewRects: (page: PDFPage, rects: [CGRect])?
     private var eraserCursorViewPoint: NSPoint?
 
     // Whole-eraser batch
@@ -160,9 +173,31 @@ final class AnnotatingPDFView: PDFView {
     private var partialFinalAdded: [(PDFPage, PDFAnnotation)] = []
     private var partialCreatedIds: Set<ObjectIdentifier> = []
 
+    // Shape selection & interaction
+    private var selectedShape: (annotation: PDFAnnotation, page: PDFPage)?
+    private var shapeInteraction: ShapeInteraction = .none
+
+    private struct ShapeStyle: Equatable {
+        let color: NSColor
+        let interiorColor: NSColor?
+        let lineWidth: CGFloat
+        let tag: String
+
+        static func == (lhs: ShapeStyle, rhs: ShapeStyle) -> Bool {
+            lhs.tag == rhs.tag &&
+            abs(lhs.lineWidth - rhs.lineWidth) < 0.01 &&
+            lhs.color.isEqual(rhs.color) &&
+            (lhs.interiorColor?.isEqual(rhs.interiorColor) ?? (rhs.interiorColor == nil))
+        }
+    }
+
     private var draggingText: (annotation: PDFAnnotation, page: PDFPage, startBounds: CGRect, startPoint: CGPoint, moved: Bool)?
     private var inlineEdit: InlineEditSession?
     private var lastObservedTool: Tool = ToolState.shared.tool
+    private var lastObservedShapeKind: ShapeKind = ToolState.shared.shapeKind
+    private var lastObservedShapeColor: NSColor = ToolState.shared.color(for: .shape)
+    private var lastObservedShapeSize: CGFloat = ToolState.shared.size(for: .shape)
+    private var lastObservedShapeHighlightFill: Bool = ToolState.shared.shapeHighlightFill
     private var pendingLayerScaleRefresh = false
     private var scaleObserver: NSObjectProtocol?
     private var pageChangedObserver: NSObjectProtocol?
@@ -171,6 +206,7 @@ final class AnnotatingPDFView: PDFView {
     private var eventMonitor: Any?
 
     var activeInlineEditorForTest: NSTextView? { inlineEdit?.editor }
+    var selectedShapeForTest: PDFAnnotation? { selectedShape?.annotation }
 
     func commitInlineTextEditForTest() {
         commitInlineTextEdit()
@@ -254,7 +290,7 @@ final class AnnotatingPDFView: PDFView {
         }
 
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown, .scrollWheel]) { [weak self] event in
-            guard let self = self, event.window === self.window else { return event }
+            guard let self = self, let win = self.window, event.window === win else { return event }
             if event.type == .leftMouseDown {
                 if let session = self.inlineEdit {
                     let ptInSelf = self.convert(event.locationInWindow, from: nil)
@@ -269,11 +305,18 @@ final class AnnotatingPDFView: PDFView {
                 if self.state.tool == .select,
                    self.canAnnotate,
                    event.clickCount == 2,
-                   let (pg, pt) = self.pagePoint(event),
-                   let existing = self.freeTextHit(on: pg, at: pt) {
-                    let topLeft = CGPoint(x: existing.bounds.minX, y: existing.bounds.maxY)
-                    self.beginInlineTextEdit(on: pg, topLeft: topLeft, existing: existing)
-                    return nil
+                   let (pg, pt) = self.pagePoint(event) {
+                    if let existingText = self.freeTextHit(on: pg, at: pt) {
+                        let topLeft = CGPoint(x: existingText.bounds.minX, y: existingText.bounds.maxY)
+                        self.beginInlineTextEdit(on: pg, topLeft: topLeft, existing: existingText)
+                        return nil
+                    }
+                    if let existingShape = self.shapeHit(on: pg, at: pt) {
+                        self.state.tool = .shape
+                        self.selectedShape = (existingShape, pg)
+                        self.overlay.needsDisplay = true
+                        return nil
+                    }
                 }
             } else if event.type == .scrollWheel {
                 if self.state.tool == .select,
@@ -285,15 +328,30 @@ final class AnnotatingPDFView: PDFView {
                     return nil
                 }
             } else if event.type == .keyDown {
-                guard self.window?.attachedSheet == nil else { return event }
-                if self.inlineEdit == nil, event.keyCode == 53, self.state.tool != .select {
-                    self.cancelActiveInteractionsOnly()
-                    self.state.tool = .select
-                    self.window?.invalidateCursorRects(for: self.overlay)
-                    self.window?.invalidateCursorRects(for: self)
-                    return nil
-                }
-                if !(self.window?.firstResponder is NSTextView) {
+                guard win.attachedSheet == nil else { return event }
+                if self.inlineEdit == nil && !(win.firstResponder is NSTextView) {
+                    if (event.keyCode == 51 || event.keyCode == 117), let sel = self.selectedShape {
+                        self.cancelActiveInteractionsOnly()
+                        self.selectedShape = nil
+                        self.removeAnnotations([(sel.page, sel.annotation)], name: "Delete Shape")
+                        self.overlay.needsDisplay = true
+                        return nil
+                    }
+                    if event.keyCode == 53 {
+                        if self.selectedShape != nil {
+                            self.cancelActiveInteractionsOnly()
+                            self.selectedShape = nil
+                            self.overlay.needsDisplay = true
+                            return nil
+                        }
+                        if self.state.tool != .select {
+                            self.cancelActiveInteractionsOnly()
+                            self.state.tool = .select
+                            win.invalidateCursorRects(for: self.overlay)
+                            win.invalidateCursorRects(for: self)
+                            return nil
+                        }
+                    }
                     let chars = event.charactersIgnoringModifiers ?? ""
                     if event.keyCode == 69 || (event.modifierFlags.contains(.command) && chars == "+") {
                         self.zoomIn(nil)
@@ -354,7 +412,7 @@ final class AnnotatingPDFView: PDFView {
         documentView?.enclosingScrollView
     }
 
-    // MARK: - Crisp Retina Annotation Layer Scale
+    // MARK: - Crisp Retina Annotation Layer Scale & Multiply Blend
 
     func scheduleRefreshAnnotationLayerScale() {
         guard !pendingLayerScaleRefresh else { return }
@@ -367,25 +425,92 @@ final class AnnotatingPDFView: PDFView {
     }
 
     func refreshAnnotationLayerScaleNow() {
-        guard let rootLayer = documentView?.layer else { return }
+        guard let docView = documentView, let rootLayer = docView.layer else { return }
         let backing = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         let desired = min(8.0, max(2.0, scaleFactor * backing))
-        updateAnnotationEffectLayers(in: rootLayer, desiredScale: desired)
+        let box = self.displayBox
+
+        // Build per-page Multiply-highlight annotation bounds in each page's transformed display space
+        var pageEntries: [(docFrame: CGRect, multiplyRects: [CGRect])] = []
+        for pg in visiblePages {
+            let pageBounds = pg.bounds(for: box)
+            let tx = pg.transform(for: box)
+            let viewRect = convert(pageBounds, from: pg)
+            let docRect = docView.convert(viewRect, from: self)
+            let rects = pg.annotations
+                .filter { MacPDFAnnotationTag.isMultiplyHighlight($0) }
+                .map { $0.bounds.applying(tx).standardized }
+            pageEntries.append((docFrame: docRect, multiplyRects: rects))
+        }
+
+        updateAnnotationEffectLayers(in: rootLayer, desiredScale: desired, pageEntries: pageEntries, activeMultiplyRects: nil)
     }
 
-    private func updateAnnotationEffectLayers(in layer: CALayer, desiredScale: CGFloat) {
+    private func updateAnnotationEffectLayers(
+        in layer: CALayer,
+        desiredScale: CGFloat,
+        pageEntries: [(docFrame: CGRect, multiplyRects: [CGRect])],
+        activeMultiplyRects: [CGRect]?
+    ) {
         let name = String(describing: type(of: layer))
-        if name.contains("AnnotationEffect") {
+        var nextMultiplyRects = activeMultiplyRects
+
+        if name == "PDFPageLayer" {
+            if let match = pageEntries.first(where: {
+                abs($0.docFrame.midX - layer.frame.midX) < 12.0 &&
+                abs($0.docFrame.midY - layer.frame.midY) < 12.0 &&
+                abs($0.docFrame.width - layer.frame.width) < 12.0 &&
+                abs($0.docFrame.height - layer.frame.height) < 12.0
+            }) {
+                nextMultiplyRects = match.multiplyRects
+            } else {
+                nextMultiplyRects = nil
+            }
+        }
+
+        if name.contains("AnnotationEffect") && !name.contains("Markup") {
             let area = max(1.0, layer.bounds.width * layer.bounds.height)
             let maxSafe = sqrt(16_000_000.0 / area)
             let targetScale = max(1.0, min(desiredScale, maxSafe))
+            var changed = false
+
             if abs(layer.contentsScale - targetScale) > 0.05 {
                 layer.contentsScale = targetScale
+                changed = true
+            }
+
+            let shouldMultiply: Bool
+            if let rects = nextMultiplyRects {
+                shouldMultiply = rects.contains { r in
+                    r.insetBy(dx: -4, dy: -4).intersects(layer.frame) &&
+                    abs(r.width - layer.frame.width) < 8 &&
+                    abs(r.height - layer.frame.height) < 8
+                }
+            } else {
+                shouldMultiply = false
+            }
+
+            let curFilter = layer.compositingFilter as? String
+            if shouldMultiply && curFilter != "multiplyBlendMode" {
+                layer.compositingFilter = "multiplyBlendMode"
+                changed = true
+            } else if !shouldMultiply && curFilter == "multiplyBlendMode" {
+                layer.compositingFilter = nil
+                changed = true
+            }
+
+            if changed {
                 layer.setNeedsDisplay()
             }
         }
+
         for sub in layer.sublayers ?? [] {
-            updateAnnotationEffectLayers(in: sub, desiredScale: desiredScale)
+            updateAnnotationEffectLayers(
+                in: sub,
+                desiredScale: desiredScale,
+                pageEntries: pageEntries,
+                activeMultiplyRects: nextMultiplyRects
+            )
         }
     }
 
@@ -467,9 +592,13 @@ final class AnnotatingPDFView: PDFView {
     func removeAnnotations(_ items: [(PDFPage, PDFAnnotation)], name: String) {
         guard !items.isEmpty else { return }
         for (page, annotation) in items {
+            if selectedShape?.annotation === annotation {
+                selectedShape = nil
+            }
             page.removeAnnotation(annotation)
             notifyAnnotationChange(on: page)
         }
+        overlay.needsDisplay = true
         docUndo?.registerUndo(withTarget: self) { target in
             target.addAnnotations(items, name: name)
         }
@@ -480,6 +609,9 @@ final class AnnotatingPDFView: PDFView {
         guard !removed.isEmpty || !added.isEmpty else { return }
         var touchedPages: [PDFPage] = []
         for (page, annotation) in removed {
+            if selectedShape?.annotation === annotation {
+                selectedShape = nil
+            }
             page.removeAnnotation(annotation)
             if !touchedPages.contains(where: { $0 === page }) {
                 touchedPages.append(page)
@@ -494,6 +626,7 @@ final class AnnotatingPDFView: PDFView {
         for page in touchedPages {
             notifyAnnotationChange(on: page)
         }
+        overlay.needsDisplay = true
         docUndo?.registerUndo(withTarget: self) { target in
             target.replaceAnnotations(removed: added, added: removed, name: name)
         }
@@ -510,21 +643,110 @@ final class AnnotatingPDFView: PDFView {
         docUndo?.setActionName(name)
     }
 
+    func setShapeBounds(_ annotation: PDFAnnotation, on page: PDFPage, to newBounds: CGRect, name: String) {
+        let oldBounds = annotation.bounds
+        annotation.removeValue(forAnnotationKey: .appearanceDictionary)
+        annotation.bounds = newBounds
+        notifyAnnotationChange(on: page)
+        overlay.needsDisplay = true
+        docUndo?.registerUndo(withTarget: self) { target in
+            target.setShapeBounds(annotation, on: page, to: oldBounds, name: name)
+        }
+        docUndo?.setActionName(name)
+    }
+
+    private func currentShapeStyle(for kind: ShapeKind) -> ShapeStyle {
+        let color = state.color(for: .shape)
+        let lw = state.size(for: .shape)
+        let hl = state.shapeHighlightFill
+        if hl {
+            let prefix = (kind == .circle) ? MacPDFAnnotationTag.highlightCirclePrefix : MacPDFAnnotationTag.highlightBoxPrefix
+            return ShapeStyle(
+                color: color.withAlphaComponent(0.95),
+                interiorColor: color.withAlphaComponent(0.55),
+                lineWidth: max(0, lw),
+                tag: "\(prefix)\(UUID().uuidString)"
+            )
+        } else {
+            let prefix = (kind == .circle) ? MacPDFAnnotationTag.outlineCirclePrefix : MacPDFAnnotationTag.outlineBoxPrefix
+            return ShapeStyle(
+                color: color.withAlphaComponent(1.0),
+                interiorColor: .clear,
+                lineWidth: max(1.0, lw),
+                tag: "\(prefix)\(UUID().uuidString)"
+            )
+        }
+    }
+
+    private func setShapeStyle(_ annotation: PDFAnnotation, on page: PDFPage, to newStyle: ShapeStyle, name: String) {
+        let oldBorder = annotation.border?.lineWidth ?? 0
+        let oldStyle = ShapeStyle(
+            color: annotation.color,
+            interiorColor: annotation.interiorColor,
+            lineWidth: oldBorder,
+            tag: MacPDFAnnotationTag.tag(annotation)
+        )
+        let border = PDFBorder()
+        border.lineWidth = newStyle.lineWidth
+        annotation.border = border
+        annotation.color = newStyle.color
+        annotation.interiorColor = newStyle.interiorColor
+        annotation.setValue(newStyle.tag, forAnnotationKey: MacPDFAnnotationTag.nameKey)
+        annotation.removeValue(forAnnotationKey: .appearanceDictionary)
+        notifyAnnotationChange(on: page)
+        overlay.needsDisplay = true
+
+        docUndo?.registerUndo(withTarget: self) { target in
+            target.setShapeStyle(annotation, on: page, to: oldStyle, name: name)
+        }
+        docUndo?.setActionName(name)
+    }
+
     func setText(_ annotation: PDFAnnotation, on page: PDFPage, to newText: String, name: String) {
+        let fontSize = annotation.font?.pointSize ?? 16.0
+        let color = annotation.fontColor ?? .black
+        setFreeText(annotation, on: page, text: newText, fontSize: fontSize, color: color, name: name)
+    }
+
+    private func setFreeText(
+        _ annotation: PDFAnnotation,
+        on page: PDFPage,
+        text newText: String,
+        fontSize newFontSize: CGFloat,
+        color newColor: NSColor,
+        name: String
+    ) {
         let oldText = annotation.contents ?? ""
         let oldBounds = annotation.bounds
+        let oldFont = annotation.font
+        let oldColor = annotation.fontColor
+
+        let newFont = NSFont.systemFont(ofSize: newFontSize)
+        annotation.font = newFont
+        annotation.fontColor = newColor
         AnnotationFactory.resizeFreeText(annotation, text: newText)
+        let newBounds = annotation.bounds
         notifyAnnotationChange(on: page)
+
         docUndo?.registerUndo(withTarget: self) { target in
             annotation.contents = oldText
             annotation.bounds = oldBounds
+            annotation.font = oldFont
+            annotation.fontColor = oldColor
             target.notifyAnnotationChange(on: page)
             target.docUndo?.registerUndo(withTarget: target) { inner in
-                inner.setText(annotation, on: page, to: newText, name: name)
+                inner.setFreeText(annotation, on: page, text: newText, fontSize: newFontSize, color: newColor, name: name)
             }
             target.docUndo?.setActionName(name)
+            _ = newBounds
         }
         docUndo?.setActionName(name)
+    }
+
+    func commitPendingEditsBeforeClose() {
+        if inlineEdit != nil {
+            commitInlineTextEdit()
+        }
     }
 
     @discardableResult
@@ -645,14 +867,10 @@ final class AnnotatingPDFView: PDFView {
             } else {
                 let oldText = existing.contents ?? ""
                 let oldFontSize = existing.font?.pointSize ?? session.fontSize
-                let oldColor = existing.fontColor
-                let styleChanged = abs(oldFontSize - session.fontSize) > 0.1 || oldColor != session.color
-                if styleChanged {
-                    existing.font = NSFont.systemFont(ofSize: session.fontSize)
-                    existing.fontColor = session.color
-                }
+                let oldColor = existing.fontColor ?? session.color
+                let styleChanged = abs(oldFontSize - session.fontSize) > 0.1 || !oldColor.isEqual(session.color)
                 if trimmed != oldText || styleChanged {
-                    setText(existing, on: session.page, to: trimmed, name: "Edit Text")
+                    setFreeText(existing, on: session.page, text: trimmed, fontSize: session.fontSize, color: session.color, name: "Edit Text")
                 } else {
                     notifyAnnotationChange(on: session.page)
                 }
@@ -707,7 +925,19 @@ final class AnnotatingPDFView: PDFView {
             draggingText = nil
         }
 
+        switch shapeInteraction {
+        case .moving(let ann, let pg, let startBounds, _, _),
+             .resizing(let ann, let pg, _, let startBounds, _, _):
+            ann.removeValue(forAnnotationKey: .appearanceDictionary)
+            ann.bounds = startBounds
+            notifyAnnotationChange(on: pg)
+        default:
+            break
+        }
+        shapeInteraction = .none
+
         markupStart = nil
+        ocrPreviewRects = nil
         strokePage = nil
         strokePoints = []
         eraserCursorViewPoint = nil
@@ -717,7 +947,9 @@ final class AnnotatingPDFView: PDFView {
     func resetTransientState() {
         cancelInlineTextEdit()
         cancelActiveInteractionsOnly()
+        selectedShape = nil
         clearSelection()
+        overlay.needsDisplay = true
     }
 
     // MARK: - Overlay Event Handlers
@@ -735,17 +967,36 @@ final class AnnotatingPDFView: PDFView {
         case .highlight, .underline, .strike:
             guard canAnnotate, let (pg, pt) = pagePoint(event) else {
                 markupStart = nil
+                ocrPreviewRects = nil
                 clearSelection()
+                overlay.needsDisplay = true
                 return
             }
             markupStart = (pg, pt)
+            ocrPreviewRects = nil
+            if pg.selectionForWord(at: pt) == nil {
+                ImageTextOCR.shared.warmUpAsync(page: pg)
+            }
             if event.clickCount == 2 {
-                currentSelection = pg.selectionForWord(at: pt)
+                if let wordSel = pg.selectionForWord(at: pt),
+                   !(wordSel.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                    currentSelection = wordSel
+                } else if let r = ImageTextOCR.shared.wordRect(on: pg, at: pt) {
+                    clearSelection()
+                    ocrPreviewRects = (pg, [r])
+                }
             } else if event.clickCount == 3 {
-                currentSelection = pg.selectionForLine(at: pt)
+                if let lineSel = pg.selectionForLine(at: pt),
+                   !(lineSel.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                    currentSelection = lineSel
+                } else if let r = ImageTextOCR.shared.lineRect(on: pg, at: pt) {
+                    clearSelection()
+                    ocrPreviewRects = (pg, [r])
+                }
             } else {
                 clearSelection()
             }
+            overlay.needsDisplay = true
 
         case .pen, .marker:
             guard canAnnotate, let (pg, pt) = pagePoint(event) else { return }
@@ -760,6 +1011,52 @@ final class AnnotatingPDFView: PDFView {
             } else {
                 draggingText = nil
             }
+
+        case .shape:
+            guard canAnnotate else { return }
+            if let sel = selectedShape,
+               MacPDFAnnotationTag.isResizableBoxOrCircle(sel.annotation),
+               let handle = handleHit(for: sel.annotation, on: sel.page, atWindowPoint: event.locationInWindow) {
+                let pt = pointOnPage(event, page: sel.page)
+                shapeInteraction = .resizing(
+                    annotation: sel.annotation,
+                    page: sel.page,
+                    handle: handle,
+                    startBounds: sel.annotation.bounds,
+                    startPoint: pt,
+                    shift: event.modifierFlags.contains(.shift)
+                )
+                return
+            }
+            guard let (pg, pt) = pagePoint(event) else {
+                selectedShape = nil
+                overlay.needsDisplay = true
+                return
+            }
+            if let existing = shapeHit(on: pg, at: pt) {
+                selectedShape = (existing, pg)
+                shapeInteraction = .moving(
+                    annotation: existing,
+                    page: pg,
+                    startBounds: existing.bounds,
+                    startPoint: pt,
+                    moved: false
+                )
+                overlay.needsDisplay = true
+                return
+            }
+            selectedShape = nil
+            if state.shapeKind == .arrow {
+                shapeInteraction = .drawingArrow(page: pg, points: [pt])
+            } else {
+                shapeInteraction = .drawingBoxOrCircle(
+                    page: pg,
+                    start: pt,
+                    current: pt,
+                    shift: event.modifierFlags.contains(.shift)
+                )
+            }
+            overlay.needsDisplay = true
 
         case .eraser:
             guard canAnnotate else { return }
@@ -779,7 +1076,18 @@ final class AnnotatingPDFView: PDFView {
 
         case .highlight, .underline, .strike:
             guard canAnnotate, let start = markupStart, let (curPg, curPt) = nearestPagePoint(event) else { return }
-            currentSelection = document?.selection(from: start.page, at: start.point, to: curPg, at: curPt)
+            if let sel = document?.selection(from: start.page, at: start.point, to: curPg, at: curPt),
+               let str = sel.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !str.isEmpty {
+                currentSelection = sel
+                ocrPreviewRects = nil
+            } else {
+                clearSelection()
+                let endPtOnStart = (curPg === start.page) ? curPt : pointOnPage(event, page: start.page)
+                let rects = ImageTextOCR.shared.cachedHighlightRects(on: start.page, from: start.point, to: endPtOnStart)
+                ocrPreviewRects = (start.page, rects)
+            }
+            overlay.needsDisplay = true
 
         case .pen, .marker:
             guard let pg = strokePage else { return }
@@ -808,6 +1116,57 @@ final class AnnotatingPDFView: PDFView {
             }
             draggingText = drag
 
+        case .shape:
+            switch shapeInteraction {
+            case .none:
+                break
+            case .drawingBoxOrCircle(let pg, let start, _, _):
+                let cur = pointOnPage(event, page: pg)
+                shapeInteraction = .drawingBoxOrCircle(
+                    page: pg,
+                    start: start,
+                    current: cur,
+                    shift: event.modifierFlags.contains(.shift)
+                )
+                overlay.needsDisplay = true
+            case .drawingArrow(let pg, var pts):
+                let pt = pointOnPage(event, page: pg)
+                if let last = pts.last {
+                    if hypot(pt.x - last.x, pt.y - last.y) >= 1.5 {
+                        pts.append(pt)
+                        shapeInteraction = .drawingArrow(page: pg, points: pts)
+                        overlay.needsDisplay = true
+                    }
+                } else {
+                    pts.append(pt)
+                    shapeInteraction = .drawingArrow(page: pg, points: pts)
+                    overlay.needsDisplay = true
+                }
+            case .moving(let ann, let pg, let startBounds, let startPt, var moved):
+                let pt = pointOnPage(event, page: pg)
+                let dx = pt.x - startPt.x
+                let dy = pt.y - startPt.y
+                if !moved && hypot(dx, dy) > 2.5 {
+                    moved = true
+                }
+                if moved {
+                    ann.removeValue(forAnnotationKey: .appearanceDictionary)
+                    ann.bounds = startBounds.offsetBy(dx: dx, dy: dy)
+                    notifyAnnotationChange(on: pg)
+                }
+                shapeInteraction = .moving(annotation: ann, page: pg, startBounds: startBounds, startPoint: startPt, moved: moved)
+                overlay.needsDisplay = true
+            case .resizing(let ann, let pg, let handle, let startBounds, let startPt, _):
+                let pt = pointOnPage(event, page: pg)
+                let shift = event.modifierFlags.contains(.shift)
+                let nextBounds = resizedBounds(startBounds, handle: handle, delta: CGPoint(x: pt.x - startPt.x, y: pt.y - startPt.y), keepAspect: shift)
+                ann.removeValue(forAnnotationKey: .appearanceDictionary)
+                ann.bounds = nextBounds
+                notifyAnnotationChange(on: pg)
+                shapeInteraction = .resizing(annotation: ann, page: pg, handle: handle, startBounds: startBounds, startPoint: startPt, shift: shift)
+                overlay.needsDisplay = true
+            }
+
         case .eraser:
             guard canAnnotate else { return }
             updateEraserOverlay(with: event)
@@ -821,15 +1180,45 @@ final class AnnotatingPDFView: PDFView {
             break
 
         case .highlight, .underline, .strike:
+            let subtype = currentMarkupSubtype()
             if let start = markupStart, let (curPg, curPt) = nearestPagePoint(event) {
-                if currentSelection == nil || (currentSelection?.string?.isEmpty ?? true) {
-                    if hypot(curPt.x - start.point.x, curPt.y - start.point.y) >= 1.0 {
-                        currentSelection = document?.selection(from: start.page, at: start.point, to: curPg, at: curPt)
+                let dragDist = hypot(curPt.x - start.point.x, curPt.y - start.point.y)
+                if (currentSelection == nil || (currentSelection?.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)),
+                   dragDist >= 1.0,
+                   let sel = document?.selection(from: start.page, at: start.point, to: curPg, at: curPt),
+                   !(sel.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                    currentSelection = sel
+                }
+
+                if let sel = currentSelection,
+                   !(sel.string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+                    markupStart = nil
+                    ocrPreviewRects = nil
+                    applyMarkupIfNeeded(ignoreMouseButtons: true)
+                    overlay.needsDisplay = true
+                    return
+                }
+
+                if let subtype = subtype {
+                    let rects: [CGRect]
+                    if dragDist < 2.0, let existingOCR = ocrPreviewRects, existingOCR.page === start.page {
+                        rects = existingOCR.rects
+                    } else {
+                        let endPtOnStart = (curPg === start.page) ? curPt : pointOnPage(event, page: start.page)
+                        rects = ImageTextOCR.shared.highlightRects(on: start.page, from: start.point, to: endPtOnStart)
+                    }
+                    if !rects.isEmpty {
+                        let items = AnnotationFactory.markup(rects: rects, on: start.page, type: subtype, color: state.color(for: state.tool))
+                        if !items.isEmpty {
+                            addAnnotations(items, name: state.tool.title)
+                        }
                     }
                 }
             }
             markupStart = nil
-            applyMarkupIfNeeded(ignoreMouseButtons: true)
+            ocrPreviewRects = nil
+            clearSelection()
+            overlay.needsDisplay = true
 
         case .pen, .marker:
             defer {
@@ -840,9 +1229,10 @@ final class AnnotatingPDFView: PDFView {
             guard canAnnotate, let pg = strokePage, !strokePoints.isEmpty else { return }
             let tool = state.tool
             let baseColor = state.color(for: tool)
-            let finalColor = (tool == .marker) ? baseColor.withAlphaComponent(0.35) : baseColor.withAlphaComponent(1.0)
+            let isMarker = (tool == .marker)
+            let finalColor = isMarker ? baseColor.withAlphaComponent(0.45) : baseColor.withAlphaComponent(1.0)
             let width = state.size(for: tool)
-            if let ink = AnnotationFactory.ink(points: strokePoints, width: width, color: finalColor) {
+            if let ink = AnnotationFactory.ink(points: strokePoints, width: width, color: finalColor, isMarker: isMarker) {
                 addAnnotations([(pg, ink)], name: tool.title)
             }
 
@@ -863,6 +1253,55 @@ final class AnnotatingPDFView: PDFView {
                 let topLeft = CGPoint(x: pt.x, y: pt.y + state.size(for: .text) * 0.6)
                 beginInlineTextEdit(on: pg, topLeft: topLeft, existing: nil)
             }
+
+        case .shape:
+            let interaction = shapeInteraction
+            shapeInteraction = .none
+            switch interaction {
+            case .none:
+                break
+            case .drawingBoxOrCircle(let pg, let start, let current, let shift):
+                let rect = boxOrCircleRect(start: start, current: current, square: shift)
+                if rect.width >= 6.0 || rect.height >= 6.0 {
+                    let finalRect = CGRect(
+                        x: rect.minX,
+                        y: rect.minY,
+                        width: max(12.0, rect.width),
+                        height: max(12.0, rect.height)
+                    )
+                    let kind: ShapeKind = (state.shapeKind == .circle) ? .circle : .box
+                    let ann = AnnotationFactory.shape(
+                        kind: kind,
+                        bounds: finalRect,
+                        borderWidth: state.size(for: .shape),
+                        color: state.color(for: .shape),
+                        highlightFill: state.shapeHighlightFill
+                    )
+                    addAnnotations([(pg, ann)], name: "Add \(kind.title)")
+                    selectedShape = (ann, pg)
+                }
+            case .drawingArrow(let pg, let points):
+                if let arrow = AnnotationFactory.curvedArrow(
+                    points: points,
+                    width: max(1.5, state.size(for: .shape)),
+                    color: state.color(for: .shape)
+                ) {
+                    addAnnotations([(pg, arrow)], name: "Add Arrow")
+                }
+            case .moving(let ann, let pg, let startBounds, _, let moved):
+                if moved {
+                    let finalBounds = ann.bounds
+                    ann.bounds = startBounds
+                    setShapeBounds(ann, on: pg, to: finalBounds, name: "Move Shape")
+                }
+            case .resizing(let ann, let pg, _, let startBounds, _, _):
+                let finalBounds = ann.bounds
+                if !finalBounds.equalTo(startBounds) {
+                    ann.bounds = startBounds
+                    setShapeBounds(ann, on: pg, to: finalBounds, name: "Resize Shape")
+                }
+            }
+            overlay.needsDisplay = true
 
         case .eraser:
             commitEraserDragIfNeeded()
@@ -895,9 +1334,22 @@ final class AnnotatingPDFView: PDFView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if (event.keyCode == 51 || event.keyCode == 117),
+           inlineEdit == nil,
+           let sel = selectedShape {
+            selectedShape = nil
+            removeAnnotations([(sel.page, sel.annotation)], name: "Delete Shape")
+            overlay.needsDisplay = true
+            return
+        }
         if event.keyCode == 53 { // Esc
             if inlineEdit != nil {
                 cancelInlineTextEdit()
+                return
+            }
+            if selectedShape != nil {
+                selectedShape = nil
+                overlay.needsDisplay = true
                 return
             }
             cancelActiveInteractionsOnly()
@@ -915,7 +1367,14 @@ final class AnnotatingPDFView: PDFView {
                 commitInlineTextEdit()
             }
             cancelActiveInteractionsOnly()
+            if state.tool != .shape {
+                selectedShape = nil
+            }
             lastObservedTool = state.tool
+            lastObservedShapeKind = state.shapeKind
+            lastObservedShapeColor = state.color(for: .shape)
+            lastObservedShapeSize = state.size(for: .shape)
+            lastObservedShapeHighlightFill = state.shapeHighlightFill
             if window?.isKeyWindow == true,
                state.tool == .highlight || state.tool == .underline || state.tool == .strike {
                 applyMarkupIfNeeded(ignoreMouseButtons: false)
@@ -933,6 +1392,29 @@ final class AnnotatingPDFView: PDFView {
                 inlineEdit = session
                 layoutInlineEditor()
             }
+            if state.tool == .shape {
+                let curColor = state.color(for: .shape)
+                let curSize = state.size(for: .shape)
+                let curFill = state.shapeHighlightFill
+
+                if state.shapeKind != lastObservedShapeKind {
+                    lastObservedShapeKind = state.shapeKind
+                    selectedShape = nil
+                    overlay.needsDisplay = true
+                } else if let sel = selectedShape, MacPDFAnnotationTag.isResizableBoxOrCircle(sel.annotation) {
+                    let styleChanged = !curColor.isEqual(lastObservedShapeColor) ||
+                        abs(curSize - lastObservedShapeSize) > 0.01 ||
+                        curFill != lastObservedShapeHighlightFill
+                    if styleChanged {
+                        let kind: ShapeKind = (sel.annotation.type == "Circle") ? .circle : .box
+                        let nextStyle = currentShapeStyle(for: kind)
+                        setShapeStyle(sel.annotation, on: sel.page, to: nextStyle, name: "Style Shape")
+                    }
+                }
+                lastObservedShapeColor = curColor
+                lastObservedShapeSize = curSize
+                lastObservedShapeHighlightFill = curFill
+            }
             if state.tool == .eraser {
                 window?.invalidateCursorRects(for: overlay)
                 window?.invalidateCursorRects(for: self)
@@ -943,6 +1425,15 @@ final class AnnotatingPDFView: PDFView {
 
     // MARK: - Helpers
 
+    private func currentMarkupSubtype() -> PDFAnnotationSubtype? {
+        switch state.tool {
+        case .highlight: return .highlight
+        case .underline: return .underline
+        case .strike: return .strikeOut
+        default: return nil
+        }
+    }
+
     private func applyMarkupIfNeeded(ignoreMouseButtons: Bool) {
         guard canAnnotate else { return }
         if !ignoreMouseButtons && NSEvent.pressedMouseButtons != 0 {
@@ -950,16 +1441,9 @@ final class AnnotatingPDFView: PDFView {
         }
         guard let selection = currentSelection,
               let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !text.isEmpty else {
+              !text.isEmpty,
+              let subtype = currentMarkupSubtype() else {
             return
-        }
-
-        let subtype: PDFAnnotationSubtype
-        switch state.tool {
-        case .highlight: subtype = .highlight
-        case .underline: subtype = .underline
-        case .strike: subtype = .strikeOut
-        default: return
         }
 
         let color = state.color(for: state.tool)
@@ -979,6 +1463,130 @@ final class AnnotatingPDFView: PDFView {
         return nil
     }
 
+    private func shapeHit(on page: PDFPage, at point: CGPoint) -> PDFAnnotation? {
+        for annotation in page.annotations.reversed() {
+            if MacPDFAnnotationTag.isMacPDFShape(annotation) && AnnotationFactory.hit(annotation, at: point, radius: 5.0) {
+                return annotation
+            }
+        }
+        return nil
+    }
+
+    private func handlePoint(_ handle: ResizeHandle, in r: CGRect) -> CGPoint {
+        switch handle {
+        case .topLeft: return CGPoint(x: r.minX, y: r.maxY)
+        case .top: return CGPoint(x: r.midX, y: r.maxY)
+        case .topRight: return CGPoint(x: r.maxX, y: r.maxY)
+        case .right: return CGPoint(x: r.maxX, y: r.midY)
+        case .bottomRight: return CGPoint(x: r.maxX, y: r.minY)
+        case .bottom: return CGPoint(x: r.midX, y: r.minY)
+        case .bottomLeft: return CGPoint(x: r.minX, y: r.minY)
+        case .left: return CGPoint(x: r.minX, y: r.midY)
+        }
+    }
+
+    private func handleHit(for annotation: PDFAnnotation, on page: PDFPage, atWindowPoint winPt: NSPoint) -> ResizeHandle? {
+        let viewPt = convert(winPt, from: nil)
+        var bestHandle: ResizeHandle?
+        var bestDist: CGFloat = 9.0
+        for handle in ResizeHandle.allCases {
+            let hpPage = handlePoint(handle, in: annotation.bounds)
+            let hpView = convert(hpPage, from: page)
+            let d = hypot(viewPt.x - hpView.x, viewPt.y - hpView.y)
+            if d <= bestDist {
+                bestDist = d
+                bestHandle = handle
+            }
+        }
+        return bestHandle
+    }
+
+    private func boxOrCircleRect(start: CGPoint, current: CGPoint, square: Bool) -> CGRect {
+        var dx = current.x - start.x
+        var dy = current.y - start.y
+        if square {
+            let side = max(abs(dx), abs(dy))
+            dx = (dx >= 0 ? side : -side)
+            dy = (dy >= 0 ? side : -side)
+        }
+        let x = min(start.x, start.x + dx)
+        let y = min(start.y, start.y + dy)
+        return CGRect(x: x, y: y, width: abs(dx), height: abs(dy))
+    }
+
+    private func resizedBounds(_ start: CGRect, handle: ResizeHandle, delta: CGPoint, keepAspect: Bool) -> CGRect {
+        var minX = start.minX
+        var maxX = start.maxX
+        var minY = start.minY
+        var maxY = start.maxY
+        let minSize: CGFloat = 12.0
+
+        switch handle {
+        case .topLeft:
+            minX = min(maxX - minSize, start.minX + delta.x)
+            maxY = max(minY + minSize, start.maxY + delta.y)
+        case .top:
+            maxY = max(minY + minSize, start.maxY + delta.y)
+        case .topRight:
+            maxX = max(minX + minSize, start.maxX + delta.x)
+            maxY = max(minY + minSize, start.maxY + delta.y)
+        case .right:
+            maxX = max(minX + minSize, start.maxX + delta.x)
+        case .bottomRight:
+            maxX = max(minX + minSize, start.maxX + delta.x)
+            minY = min(maxY - minSize, start.minY + delta.y)
+        case .bottom:
+            minY = min(maxY - minSize, start.minY + delta.y)
+        case .bottomLeft:
+            minX = min(maxX - minSize, start.minX + delta.x)
+            minY = min(maxY - minSize, start.minY + delta.y)
+        case .left:
+            minX = min(maxX - minSize, start.minX + delta.x)
+        }
+
+        if keepAspect && start.height > 1.0 && start.width > 1.0 {
+            let aspect = start.width / start.height
+            let minScale = max(minSize / start.width, minSize / start.height)
+
+            switch handle {
+            case .left, .right:
+                let curW = max(minSize, max(minSize * aspect, maxX - minX))
+                let targetH = curW / aspect
+                let midY = start.midY
+                minY = midY - targetH * 0.5
+                maxY = midY + targetH * 0.5
+                if handle == .left { minX = maxX - curW } else { maxX = minX + curW }
+
+            case .top, .bottom:
+                let curH = max(minSize, max(minSize / aspect, maxY - minY))
+                let targetW = curH * aspect
+                let midX = start.midX
+                minX = midX - targetW * 0.5
+                maxX = midX + targetW * 0.5
+                if handle == .bottom { minY = maxY - curH } else { maxY = minY + curH }
+
+            case .topLeft, .topRight, .bottomRight, .bottomLeft:
+                let scaleW = (maxX - minX) / start.width
+                let scaleH = (maxY - minY) / start.height
+                let s = max(minScale, max(scaleW, scaleH))
+                let targetW = start.width * s
+                let targetH = start.height * s
+                if handle == .topLeft || handle == .bottomLeft {
+                    minX = maxX - targetW
+                } else {
+                    maxX = minX + targetW
+                }
+                if handle == .bottomLeft || handle == .bottomRight {
+                    minY = maxY - targetH
+                } else {
+                    maxY = minY + targetH
+                }
+            }
+        }
+
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
     private func eraseAtEvent(_ event: NSEvent) {
         guard let (pg, pt) = pagePoint(event) else { return }
         let radius = state.size(for: .eraser) / 2.0
@@ -993,6 +1601,9 @@ final class AnnotatingPDFView: PDFView {
             }
             guard !hits.isEmpty else { return }
             for annotation in hits {
+                if selectedShape?.annotation === annotation {
+                    selectedShape = nil
+                }
                 pg.removeAnnotation(annotation)
                 erasedDuringDrag.append((pg, annotation))
             }
@@ -1002,7 +1613,7 @@ final class AnnotatingPDFView: PDFView {
             var didModify = false
             let snapshot = pg.annotations
             for annotation in snapshot.reversed() {
-                if annotation.type == "Ink" {
+                if annotation.type == "Ink" && !MacPDFAnnotationTag.isArrow(annotation) {
                     let result = AnnotationFactory.partialEraseInk(annotation, center: pt, radius: radius)
                     if result.changed {
                         didModify = true
@@ -1022,6 +1633,9 @@ final class AnnotatingPDFView: PDFView {
                     }
                 } else if AnnotationFactory.hit(annotation, at: pt, radius: radius) {
                     didModify = true
+                    if selectedShape?.annotation === annotation {
+                        selectedShape = nil
+                    }
                     pg.removeAnnotation(annotation)
                     erasedDuringDrag.append((pg, annotation))
                 }
@@ -1047,7 +1661,7 @@ final class AnnotatingPDFView: PDFView {
             return .arrow
         case .highlight, .underline, .strike, .text:
             return .iBeam
-        case .pen, .marker:
+        case .pen, .marker, .shape:
             return .crosshair
         case .eraser:
             return makeEraserCursor()
@@ -1081,10 +1695,46 @@ final class AnnotatingPDFView: PDFView {
     }
 
     private func drawOverlay(in view: NSView) {
+        // 1. Live OCR image-text highlight/underline/strike preview
+        if let ocr = ocrPreviewRects, !ocr.rects.isEmpty {
+            let baseColor = state.color(for: state.tool)
+            for r in ocr.rects {
+                let vr = view.convert(convert(r, from: ocr.page), from: self)
+                switch state.tool {
+                case .highlight:
+                    if let cg = NSGraphicsContext.current?.cgContext {
+                        cg.saveGState()
+                        cg.setBlendMode(.multiply)
+                        cg.setFillColor(baseColor.withAlphaComponent(0.55).cgColor)
+                        cg.fill(vr)
+                        cg.restoreGState()
+                    }
+                case .underline:
+                    baseColor.setStroke()
+                    let path = NSBezierPath()
+                    path.lineWidth = max(1.5, 1.5 * scaleFactor)
+                    path.move(to: NSPoint(x: vr.minX, y: vr.minY + 1))
+                    path.line(to: NSPoint(x: vr.maxX, y: vr.minY + 1))
+                    path.stroke()
+                case .strike:
+                    baseColor.setStroke()
+                    let path = NSBezierPath()
+                    path.lineWidth = max(1.5, 1.5 * scaleFactor)
+                    path.move(to: NSPoint(x: vr.minX, y: vr.midY))
+                    path.line(to: NSPoint(x: vr.maxX, y: vr.midY))
+                    path.stroke()
+                default:
+                    break
+                }
+            }
+        }
+
+        // 2. Live Pen / Marker stroke preview
         if let pg = strokePage, !strokePoints.isEmpty {
             let tool = state.tool
             let baseColor = state.color(for: tool)
-            let drawColor = (tool == .marker) ? baseColor.withAlphaComponent(0.35) : baseColor.withAlphaComponent(1.0)
+            let isMarker = (tool == .marker)
+            let drawColor = isMarker ? baseColor.withAlphaComponent(0.45) : baseColor.withAlphaComponent(1.0)
             let lineWidth = state.size(for: tool) * scaleFactor
 
             let smoothed = AnnotationFactory.smoothInkPoints(strokePoints)
@@ -1099,10 +1749,99 @@ final class AnnotatingPDFView: PDFView {
                 let vp = view.convert(convert(pt, from: pg), from: self)
                 path.line(to: vp)
             }
-            drawColor.setStroke()
-            path.stroke()
+
+            if isMarker, let cg = NSGraphicsContext.current?.cgContext {
+                cg.saveGState()
+                cg.setBlendMode(.multiply)
+                drawColor.setStroke()
+                path.stroke()
+                cg.restoreGState()
+            } else {
+                drawColor.setStroke()
+                path.stroke()
+            }
         }
 
+        // 3. Live Shape drawing preview (Box, Circle, Smooth Curved Arrow)
+        switch shapeInteraction {
+        case .drawingBoxOrCircle(let pg, let start, let current, let shift):
+            let pageRect = boxOrCircleRect(start: start, current: current, square: shift)
+            let viewRect = view.convert(convert(pageRect, from: pg), from: self)
+            let baseColor = state.color(for: .shape)
+            let lw = state.size(for: .shape) * scaleFactor
+            let isCircle = (state.shapeKind == .circle)
+            let shapePath = isCircle ? NSBezierPath(ovalIn: viewRect) : NSBezierPath(rect: viewRect)
+            if state.shapeHighlightFill {
+                if let cg = NSGraphicsContext.current?.cgContext {
+                    cg.saveGState()
+                    cg.setBlendMode(.multiply)
+                    baseColor.withAlphaComponent(0.55).setFill()
+                    shapePath.fill()
+                    cg.restoreGState()
+                }
+            }
+            let effectiveLW = state.shapeHighlightFill ? lw : max(1.0 * scaleFactor, lw)
+            if effectiveLW > 0 {
+                baseColor.withAlphaComponent(0.95).setStroke()
+                shapePath.lineWidth = effectiveLW
+                shapePath.stroke()
+            }
+
+        case .drawingArrow(let pg, let points):
+            let lw = max(1.5, state.size(for: .shape))
+            if let geom = AnnotationFactory.arrowGeometry(from: points, width: lw) {
+                let color = state.color(for: .shape)
+                let shaftPath = NSBezierPath()
+                shaftPath.lineCapStyle = .round
+                shaftPath.lineJoinStyle = .round
+                shaftPath.lineWidth = lw * scaleFactor
+
+                let p0 = view.convert(convert(geom.shaft[0], from: pg), from: self)
+                shaftPath.move(to: p0)
+                for pt in geom.shaft.dropFirst() {
+                    shaftPath.line(to: view.convert(convert(pt, from: pg), from: self))
+                }
+                color.setStroke()
+                shaftPath.stroke()
+
+                let headPath = NSBezierPath()
+                headPath.move(to: view.convert(convert(geom.wingL, from: pg), from: self))
+                headPath.line(to: view.convert(convert(geom.tip, from: pg), from: self))
+                headPath.line(to: view.convert(convert(geom.wingR, from: pg), from: self))
+                headPath.close()
+                color.setFill()
+                headPath.fill()
+            }
+
+        default:
+            break
+        }
+
+        // 4. Selection handles on selected Box / Circle / Arrow
+        if let sel = selectedShape {
+            let vr = view.convert(convert(sel.annotation.bounds, from: sel.page), from: self)
+            let dashPath = NSBezierPath(rect: vr)
+            let dash: [CGFloat] = [4, 3]
+            dashPath.setLineDash(dash, count: 2, phase: 0)
+            dashPath.lineWidth = 1.2
+            NSColor.controlAccentColor.setStroke()
+            dashPath.stroke()
+
+            if MacPDFAnnotationTag.isResizableBoxOrCircle(sel.annotation) {
+                for handle in ResizeHandle.allCases {
+                    let hp = view.convert(convert(handlePoint(handle, in: sel.annotation.bounds), from: sel.page), from: self)
+                    let handleRect = NSRect(x: hp.x - 4.5, y: hp.y - 4.5, width: 9, height: 9)
+                    let circle = NSBezierPath(ovalIn: handleRect)
+                    NSColor.white.setFill()
+                    circle.fill()
+                    NSColor.controlAccentColor.setStroke()
+                    circle.lineWidth = 1.5
+                    circle.stroke()
+                }
+            }
+        }
+
+        // 5. Eraser cursor ring
         if state.tool == .eraser, let centerInSelf = eraserCursorViewPoint {
             let center = view.convert(centerInSelf, from: self)
             let radius = (state.size(for: .eraser) / 2.0) * scaleFactor

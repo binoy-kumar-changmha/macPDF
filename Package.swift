@@ -13,7 +13,8 @@ let package = Package(
             path: "Sources/MacPDF",
             linkerSettings: [
                 .linkedFramework("AppKit"),
-                .linkedFramework("PDFKit")
+                .linkedFramework("PDFKit"),
+                .linkedFramework("Vision")
             ]
         )
     ]

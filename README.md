@@ -6,11 +6,14 @@ A lightweight, fast, native macOS PDF reader and annotator for Apple Silicon —
 
 - **Multi-Tab Reading**: Open multiple PDFs in native macOS tabs (`⌘T` or `+` in the tab bar) with a collapsible thumbnail sidebar (`⌥⌘S`).
 - **Default Mouse Mode**: Always starts in standard Mouse/Select mode. Click any tool to use it; click it again (or press `Esc`) to return to Mouse mode.
-- **Text Markup**: Highlight (`⌘1`), Underline (`⌘2`), and Strikethrough (`⌘3`) selected text in any color.
-- **Freehand Marking**: Smooth vector **Pen** (`⌘4`, 1–30 pt) and translucent **Marker** (`⌘5`, 4–40 pt) with 12 color swatches plus a custom color picker.
+- **Text & Image-Slide Markup**: Highlight (`⌘1`), Underline (`⌘2`), and Strikethrough (`⌘3`) selected text in any color — including scanned PDFs and image-based slides via built-in macOS Vision OCR, keeping text crisp underneath without covering it.
+- **Freehand Marking**: Smooth vector **Pen** (`⌘4`, 1–30 pt) and Multiply-blended **Marker** (`⌘5`, 4–40 pt) with 12 color swatches plus a custom color picker.
 - **Inline Text Notes (`⌘6`)**: Click anywhere on a page to open a transparent inline text box right at that spot — type and press `Return` to attach (`Shift+Return` for a newline). Click any note to edit or drag to move it.
-- **Two Eraser Modes (`⌘7`)**:
-  - **Whole**: Touch any highlight, stroke, or note and it vanishes immediately.
+- **Shapes (`⌘7`)**:
+  - **Box & Circle**: Drag to draw, click and drag any of the 8 handles to resize width/height anytime (hold `Shift` to lock aspect ratio). **Highlight Fill** (`drop` toggle) uses Multiply blending so the shape tints the background without covering the text inside.
+  - **Curved Arrow**: Click and drag along any path — it automatically smooths your curve and attaches a crisp arrowhead on release.
+- **Two Eraser Modes (`⌘8`)**:
+  - **Whole**: Touch any highlight, shape, stroke, or note and it vanishes immediately.
   - **Partial**: Rub away specific sections of Pen or Marker strokes cleanly.
 - **Universal Zoom**: Trackpad pinch-to-zoom, smart zoom, `⌘`/`⌥` + Scroll, or `⌘=` / `⌘-` / `⌘0` works while any tool is active.
 - **Clean Save & Undo**: Full `⌘Z` / `⇧⌘Z` Undo/Redo, encrypted PDF password prompt, print support (`⌘P`), and `⌘S` / `⇧⌘S` saving with zero watermarks.
@@ -22,8 +25,10 @@ A lightweight, fast, native macOS PDF reader and annotator for Apple Silicon —
 | Highlight / Underline / Strikethrough | `⌘1` / `⌘2` / `⌘3` |
 | Pen / Marker | `⌘4` / `⌘5` |
 | Inline Text Note | `⌘6` |
-| Eraser (Whole / Partial) | `⌘7` |
+| Shape (Box / Circle / Curved Arrow) | `⌘7` |
+| Eraser (Whole / Partial) | `⌘8` |
 | Return to Mouse Mode | `Esc` (or press active tool shortcut again) |
+| Delete Selected Shape | `Delete` / `Backspace` |
 | Open / Open in New Tab | `⌘O` / `⌘T` |
 | Save / Save As / Print | `⌘S` / `⇧⌘S` / `⌘P` |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |

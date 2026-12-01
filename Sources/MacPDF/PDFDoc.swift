@@ -18,6 +18,7 @@ final class PDFDoc: NSDocument {
                 NSLocalizedDescriptionKey: "The file could not be opened as a PDF document."
             ])
         }
+        document.delegate = PDFDocAnnotationDelegate.shared
         self.pdf = document
     }
 

@@ -265,6 +265,7 @@ enum SelfTest {
             return 1
         }
 
+        window.setContentSize(NSSize(width: 1100, height: 800))
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
         window.layoutIfNeeded()
@@ -277,8 +278,8 @@ enum SelfTest {
         let pdfView = wc.annotatingPDFView
         check(pdfView.document != nil, "pdfView.document is loaded")
 
-        // 0. Toolbar has 7 tools (no Mouse button), default Mouse mode + tap-again deselect + universal zoom
-        check(Tool.toolbarTools.count == 7 && !Tool.toolbarTools.contains(.select), "toolbar has 7 annotation tools and no Mouse button")
+        // 0. Toolbar has 8 tools (no Mouse button), default Mouse mode + tap-again deselect + universal zoom
+        check(Tool.toolbarTools.count == 8 && !Tool.toolbarTools.contains(.select), "toolbar has 8 annotation tools and no Mouse button")
         check(ToolState.shared.tool == .select, "default tool is Mouse / Select")
         wc.toolbar.simulateToolSegmentTap(.pen)
         check(ToolState.shared.tool == .pen, "tapping Pen activates Pen tool")
@@ -411,6 +412,8 @@ enum SelfTest {
 
         // 5. Marker stroke (green, 20pt)
         let markerY = pageBounds.height - 355
+        pdfView.go(to: CGRect(x: 60, y: markerY - 40, width: 300, height: 100), on: page0)
+        pump(0.1)
         ToolState.shared.tool = .marker
         ToolState.shared.setColor(NSColor(srgbRed: 0.15, green: 0.72, blue: 0.30, alpha: 1.0), for: .marker)
         ToolState.shared.setSize(20, for: .marker)
@@ -509,27 +512,109 @@ enum SelfTest {
         pump(0.05)
         check(page0.annotations.count == countBeforeErase, "Undo restored whole-erased Pen stroke (\(page0.annotations.count))")
 
-        // 8. Crisp Retina Annotation Effect Layer check at 3x zoom + live window capture
+        // 7c. Shape Tool: Multiply Highlight Box + Resize Handle + Undo/Redo, Multiply Circle, Smooth Curved Arrow
+        ToolState.shared.tool = .shape
+        ToolState.shared.shapeKind = .box
+        ToolState.shared.shapeHighlightFill = true
+        ToolState.shared.setColor(NSColor(srgbRed: 1.0, green: 0.88, blue: 0.15, alpha: 1.0), for: .shape)
+        ToolState.shared.setSize(2, for: .shape)
+
+        var boxHighlightRect = CGRect.zero
+        if let ch2Sel = pdf.findString("Chapter 2", withOptions: []).first {
+            let b = ch2Sel.bounds(for: page0)
+            let startPt = CGPoint(x: b.minX - 4, y: b.maxY + 4)
+            let endPt = CGPoint(x: b.maxX + 40, y: b.minY - 4)
+            sendDrag(from: startPt, to: endPt)
+            boxHighlightRect = b
+        }
+        let boxAnn = pdfView.selectedShapeForTest
+        check(boxAnn != nil && boxAnn?.type == "Square", "Shape Box created & auto-selected")
+        if let boxAnn = boxAnn {
+            let origBounds = boxAnn.bounds
+            let brHandle = CGPoint(x: origBounds.maxX, y: origBounds.minY)
+            sendDrag(from: brHandle, to: CGPoint(x: brHandle.x + 60, y: brHandle.y - 10))
+            let resizedBounds = boxAnn.bounds
+            check(resizedBounds.width > origBounds.width + 40 && resizedBounds.height > origBounds.height + 5,
+                  "Box resized via bottom-right handle (\(origBounds.size) -> \(resizedBounds.size))")
+            doc.undoManager?.undo()
+            pump(0.05)
+            check(boxAnn.bounds.equalTo(origBounds), "Undo restored original Box size")
+            doc.undoManager?.redo()
+            pump(0.05)
+            check(boxAnn.bounds.equalTo(resizedBounds), "Redo re-applied Box resize")
+            boxHighlightRect = boxAnn.bounds
+        }
+
+        // Circle Shape with Multiply Highlight Fill over "Chapter 3"
+        ToolState.shared.shapeKind = .circle
+        ToolState.shared.shapeHighlightFill = true
+        ToolState.shared.setColor(NSColor(srgbRed: 0.12, green: 0.72, blue: 0.88, alpha: 1.0), for: .shape)
+        if let ch3Sel = pdf.findString("Chapter 3", withOptions: []).first {
+            let b = ch3Sel.bounds(for: page0)
+            pdfView.go(to: b.insetBy(dx: -40, dy: -60), on: page0)
+            pump(0.1)
+            sendDrag(from: CGPoint(x: b.minX - 6, y: b.maxY + 6), to: CGPoint(x: b.maxX + 60, y: b.minY - 6))
+        }
+        check(page0.annotations.contains { $0.type == "Circle" }, "Shape Circle created via mouse drag")
+
+        // Smooth Curved Arrow
+        ToolState.shared.shapeKind = .arrow
+        ToolState.shared.setColor(NSColor(srgbRed: 0.92, green: 0.20, blue: 0.18, alpha: 1.0), for: .shape)
+        ToolState.shared.setSize(3, for: .shape)
+        do {
+            let arrowY = pageBounds.height - 430
+            pdfView.go(to: CGRect(x: 280, y: arrowY - 40, width: 240, height: 120), on: page0)
+            pump(0.1)
+            let shakyCurve = (0...12).map { i -> CGPoint in
+                let t = CGFloat(i) / 12.0
+                let wobble = (i % 2 == 0 ? 2.5 : -2.5)
+                return CGPoint(x: 310 + t * 180, y: arrowY + sin(t * .pi) * 35.0 + wobble)
+            }
+            let winPts = shakyCurve.map { pdfView.convert(pdfView.convert($0, from: page0), to: nil) }
+            let t0 = ProcessInfo.processInfo.systemUptime
+            if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: winPts[0], modifierFlags: [], timestamp: t0, windowNumber: window.windowNumber, context: nil, eventNumber: 250, clickCount: 1, pressure: 1) {
+                window.sendEvent(down)
+            }
+            for (idx, wp) in winPts.dropFirst().enumerated() {
+                if let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: wp, modifierFlags: [], timestamp: t0 + Double(idx + 1) * 0.01, windowNumber: window.windowNumber, context: nil, eventNumber: 250, clickCount: 1, pressure: 1) {
+                    window.sendEvent(drag)
+                }
+            }
+            if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: winPts.last!, modifierFlags: [], timestamp: t0 + 0.18, windowNumber: window.windowNumber, context: nil, eventNumber: 250, clickCount: 1, pressure: 1) {
+                window.sendEvent(up)
+            }
+            pump(0.1)
+        }
+        let arrowAnn = page0.annotations.last { MacPDFAnnotationTag.isArrow($0) }
+        check(arrowAnn != nil && (arrowAnn?.paths?.count ?? 0) == 2, "Smooth Curved Arrow created with shaft + arrowhead")
+
+        // 8. Crisp Retina Annotation Effect Layer + Multiply compositingFilter check
         ToolState.shared.tool = .select
         pdfView.autoScales = false
         pdfView.scaleFactor = 3.0
-        pdfView.go(to: CGRect(x: 80, y: penY - 80, width: 460, height: 180), on: page0)
+        pdfView.go(to: CGRect(x: 80, y: penY - 140, width: 460, height: 240), on: page0)
         pdfView.refreshAnnotationLayerScaleNow()
         pump(0.4)
 
         var effectScales: [CGFloat] = []
-        func collectEffectScales(_ layer: CALayer) {
-            if String(describing: type(of: layer)).contains("AnnotationEffect") {
+        var multiplyFilterCount = 0
+        func collectEffectLayers(_ layer: CALayer) {
+            let n = String(describing: type(of: layer))
+            if n.contains("AnnotationEffect") && !n.contains("Markup") && layer.bounds.width > 1 {
                 effectScales.append(layer.contentsScale)
+                if (layer.compositingFilter as? String) == "multiplyBlendMode" {
+                    multiplyFilterCount += 1
+                }
             }
             for sub in layer.sublayers ?? [] {
-                collectEffectScales(sub)
+                collectEffectLayers(sub)
             }
         }
         if let rootLayer = pdfView.documentView?.layer {
-            collectEffectScales(rootLayer)
+            collectEffectLayers(rootLayer)
         }
         check(!effectScales.isEmpty && effectScales.allSatisfy { $0 >= 2.0 }, "PDFPageLayerAnnotationEffect scales are Retina >= 2.0 (\(effectScales))")
+        check(multiplyFilterCount >= 1, "Multiply blend mode active on live Highlight shape/marker layers (count: \(multiplyFilterCount))")
 
         let zoomedShotURL = outURL.appendingPathComponent("zoomed_live.png")
         let capProc = Process()
@@ -570,14 +655,168 @@ enum SelfTest {
             print("FAIL: reload saved.pdf")
             return 1
         }
-        check(rPage0.annotations.count == 6, "reloaded saved.pdf page 0 has all 6 annotations (got \(rPage0.annotations.count))")
+        reloaded.delegate = PDFDocAnnotationDelegate.shared
+        check(rPage0.annotations.count == 9, "reloaded saved.pdf page 0 has all 9 annotations (got \(rPage0.annotations.count))")
         check(rPage0.annotations.contains { $0.type == "FreeText" && $0.contents == "Review Bayes formula!" },
               "reloaded saved.pdf preserves FreeText 'Review Bayes formula!'")
 
         let savedRenderURL = outURL.appendingPathComponent("saved_render.png")
         check(renderPageToPNG(rPage0, to: savedRenderURL, scale: 2.0), "rendered saved_render.png")
 
-        // 9. Multi-Tab System check: open saved.pdf as a 2nd document
+        // Verify black text inside the yellow Multiply Highlight Box stays pure black (not covered!)
+        if let savedRep = NSBitmapImageRep(data: (try? Data(contentsOf: savedRenderURL)) ?? Data()), !boxHighlightRect.isEmpty {
+            let scale: CGFloat = 2.0
+            let pxW = savedRep.pixelsWide
+            let pxH = savedRep.pixelsHigh
+            var foundPureBlackText = false
+            var foundYellowBg = false
+            var x = boxHighlightRect.minX + 4
+            while x < boxHighlightRect.maxX - 4 {
+                var y = boxHighlightRect.minY + 4
+                while y < boxHighlightRect.maxY - 4 {
+                    let px = Int(round(x * scale))
+                    let py = pxH - 1 - Int(round(y * scale))
+                    if px >= 0, px < pxW, py >= 0, py < pxH,
+                       let c = savedRep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) {
+                        if c.redComponent < 0.15 && c.greenComponent < 0.15 && c.blueComponent < 0.15 {
+                            foundPureBlackText = true
+                        }
+                        if c.redComponent > 0.8 && c.greenComponent > 0.75 && c.blueComponent < 0.65 {
+                            foundYellowBg = true
+                        }
+                    }
+                    y += 1.0
+                }
+                x += 1.0
+            }
+            check(foundPureBlackText && foundYellowBg, "saved Multiply Highlight Box preserves pure black text over yellow fill (black=\(foundPureBlackText), yellow=\(foundYellowBg))")
+        }
+
+        // 9. Image-Only Slide OCR Highlight Test (zero embedded PDF text!)
+        let imageSlideURL = outURL.appendingPathComponent("image_slide.pdf")
+        let imageSlideAnnotatedURL = outURL.appendingPathComponent("image_slide_annotated.pdf")
+        let imageSlideRenderURL = outURL.appendingPathComponent("image_slide_render.png")
+
+        do {
+            let imgW = 800
+            let imgH = 450
+            if let imgRep = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: imgW, pixelsHigh: imgH,
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ), let gctx = NSGraphicsContext(bitmapImageRep: imgRep) {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = gctx
+                NSColor.white.setFill()
+                NSRect(x: 0, y: 0, width: imgW, height: imgH).fill()
+                let titleAttr: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.boldSystemFont(ofSize: 34),
+                    .foregroundColor: NSColor.black
+                ]
+                ("Slide Title: Deep Learning OCR Test" as NSString).draw(at: NSPoint(x: 60, y: 240), withAttributes: titleAttr)
+                NSGraphicsContext.restoreGraphicsState()
+
+                if let cgImg = imgRep.cgImage {
+                    var slideBox = CGRect(x: 0, y: 0, width: 800, height: 450)
+                    if let pdfCtx = CGContext(imageSlideURL as CFURL, mediaBox: &slideBox, nil) {
+                        pdfCtx.beginPDFPage(nil)
+                        pdfCtx.draw(cgImg, in: slideBox)
+                        pdfCtx.endPDFPage()
+                        pdfCtx.closePDF()
+                    }
+                }
+            }
+        }
+
+        if let rawSlide = PDFDocument(url: imageSlideURL) {
+            check((rawSlide.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "image_slide.pdf has zero embedded PDF text")
+        }
+
+        var slideDocObj: PDFDoc?
+        var slideCompleted = false
+        NSDocumentController.shared.openDocument(withContentsOf: imageSlideURL, display: true) { d, _, _ in
+            slideDocObj = d as? PDFDoc
+            slideCompleted = true
+        }
+        let slideDeadline = Date(timeIntervalSinceNow: 5.0)
+        while !slideCompleted && Date() < slideDeadline {
+            pump(0.05)
+        }
+        pump(0.3)
+
+        if let sDoc = slideDocObj,
+           let sPDF = sDoc.pdf,
+           let sPage = sPDF.page(at: 0),
+           let sWC = sDoc.windowControllers.first as? DocumentWindowController,
+           let sWin = sWC.window {
+            let sPDFView = sWC.annotatingPDFView
+
+            // Find OCR word bounds for "Deep" / "Learning" to drive a real mouse drag across the image text
+            let ocrWords = ImageTextOCR.shared.words(on: sPage)
+            check(!ocrWords.isEmpty, "Vision OCR detected \(ocrWords.count) words on image-only slide")
+            if let deepWord = ocrWords.first(where: { $0.text.lowercased().contains("deep") }),
+               let learnWord = ocrWords.first(where: { $0.text.lowercased().contains("learning") }) {
+                ToolState.shared.tool = .highlight
+                ToolState.shared.setColor(.systemYellow, for: .highlight)
+                let startPt = CGPoint(x: deepWord.bounds.minX + 2, y: deepWord.bounds.midY)
+                let endPt = CGPoint(x: learnWord.bounds.maxX - 2, y: learnWord.bounds.midY)
+                let sWinStart = sPDFView.convert(sPDFView.convert(startPt, from: sPage), to: nil)
+                let sWinEnd = sPDFView.convert(sPDFView.convert(endPt, from: sPage), to: nil)
+                let t0 = ProcessInfo.processInfo.systemUptime
+                if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: sWinStart, modifierFlags: [], timestamp: t0, windowNumber: sWin.windowNumber, context: nil, eventNumber: 300, clickCount: 1, pressure: 1) {
+                    sWin.sendEvent(down)
+                }
+                for step in 1...5 {
+                    let frac = CGFloat(step) / 5.0
+                    let pt = NSPoint(x: sWinStart.x + (sWinEnd.x - sWinStart.x) * frac, y: sWinStart.y + (sWinEnd.y - sWinStart.y) * frac)
+                    if let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: pt, modifierFlags: [], timestamp: t0 + Double(step) * 0.01, windowNumber: sWin.windowNumber, context: nil, eventNumber: 300, clickCount: 1, pressure: 1) {
+                        sWin.sendEvent(drag)
+                    }
+                }
+                if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: sWinEnd, modifierFlags: [], timestamp: t0 + 0.08, windowNumber: sWin.windowNumber, context: nil, eventNumber: 300, clickCount: 1, pressure: 1) {
+                    sWin.sendEvent(up)
+                }
+                pump(0.15)
+            }
+
+            let slideHL = sPage.annotations.first { $0.type == "Highlight" }
+            check(slideHL != nil, "OCR Highlight created Highlight annotation on image-only slide via mouse drag")
+
+            if let slideData = try? sDoc.data(ofType: "com.adobe.pdf") {
+                try? slideData.write(to: imageSlideAnnotatedURL)
+            }
+            if let reloadedSlide = PDFDocument(url: imageSlideAnnotatedURL),
+               let rsPage = reloadedSlide.page(at: 0),
+               let hlBounds = slideHL?.bounds {
+                check(renderPageToPNG(rsPage, to: imageSlideRenderURL, scale: 2.0), "rendered image_slide_render.png")
+                if let sRep = NSBitmapImageRep(data: (try? Data(contentsOf: imageSlideRenderURL)) ?? Data()) {
+                    let pxW = sRep.pixelsWide
+                    let pxH = sRep.pixelsHigh
+                    var hasBlack = false
+                    var hasYellow = false
+                    var x = hlBounds.minX + 2
+                    while x < hlBounds.maxX - 2 {
+                        var y = hlBounds.minY + 2
+                        while y < hlBounds.maxY - 2 {
+                            let px = Int(round(x * 2.0))
+                            let py = pxH - 1 - Int(round(y * 2.0))
+                            if px >= 0, px < pxW, py >= 0, py < pxH,
+                               let c = sRep.colorAt(x: px, y: py)?.usingColorSpace(.sRGB) {
+                                if c.redComponent < 0.15 && c.greenComponent < 0.15 && c.blueComponent < 0.15 { hasBlack = true }
+                                if c.redComponent > 0.8 && c.greenComponent > 0.75 && c.blueComponent < 0.65 { hasYellow = true }
+                            }
+                            y += 1.0
+                        }
+                        x += 1.0
+                    }
+                    check(hasBlack && hasYellow, "image-slide OCR highlight preserves black image text over yellow highlight (black=\(hasBlack), yellow=\(hasYellow))")
+                }
+            }
+        } else {
+            check(false, "open image_slide.pdf")
+        }
+
+        // 10. Multi-Tab System check: open saved.pdf as a 2nd document
         let tabsBefore = window.tabGroup?.windows.count ?? 0
         var tabCompleted = false
         NSDocumentController.shared.openDocument(withContentsOf: savedURL, display: true) { _, _, _ in

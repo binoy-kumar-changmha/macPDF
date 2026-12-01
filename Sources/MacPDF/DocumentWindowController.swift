@@ -1,7 +1,7 @@
 import AppKit
 import PDFKit
 
-final class DocumentWindowController: NSWindowController, NSMenuItemValidation {
+final class DocumentWindowController: NSWindowController, NSMenuItemValidation, NSWindowDelegate {
     private let toolbarView = ToolBarView()
     private let splitView = NSSplitView()
     private let thumbnailView = PDFThumbnailView()
@@ -23,14 +23,20 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation {
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 880, height: 500)
+        window.minSize = NSSize(width: 920, height: 500)
         window.center()
         window.setFrameAutosaveName("MacPDFWindow")
         window.tabbingMode = .preferred
         window.tabbingIdentifier = "MacPDFDocumentTab"
 
         super.init(window: window)
+        window.delegate = self
         setupUI()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        pdfView.commitPendingEditsBeforeClose()
+        return true
     }
 
     required init?(coder: NSCoder) {

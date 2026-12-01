@@ -12,6 +12,28 @@ enum EraserMode: Int, CaseIterable {
     }
 }
 
+enum ShapeKind: Int, CaseIterable {
+    case box = 0
+    case circle = 1
+    case arrow = 2
+
+    var title: String {
+        switch self {
+        case .box: return "Box"
+        case .circle: return "Circle"
+        case .arrow: return "Curved Arrow"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .box: return "rectangle"
+        case .circle: return "circle"
+        case .arrow: return "arrow.up.right"
+        }
+    }
+}
+
 enum Tool: Int, CaseIterable {
     case select = 0
     case highlight = 1
@@ -20,9 +42,10 @@ enum Tool: Int, CaseIterable {
     case pen
     case marker
     case text
+    case shape
     case eraser
 
-    static let toolbarTools: [Tool] = [.highlight, .underline, .strike, .pen, .marker, .text, .eraser]
+    static let toolbarTools: [Tool] = [.highlight, .underline, .strike, .pen, .marker, .text, .shape, .eraser]
 
     var title: String {
         switch self {
@@ -33,6 +56,7 @@ enum Tool: Int, CaseIterable {
         case .pen: return "Pen"
         case .marker: return "Marker"
         case .text: return "Text"
+        case .shape: return "Shape"
         case .eraser: return "Eraser"
         }
     }
@@ -53,6 +77,7 @@ enum Tool: Int, CaseIterable {
         case .pen: return "pen"
         case .marker: return "marker"
         case .text: return "text"
+        case .shape: return "shape"
         case .eraser: return "eraser"
         }
     }
@@ -66,6 +91,7 @@ enum Tool: Int, CaseIterable {
         case .pen: return "pencil.tip"
         case .marker: return "paintbrush.pointed"
         case .text: return "textformat"
+        case .shape: return "square.on.circle"
         case .eraser: return "eraser"
         }
     }
@@ -82,6 +108,8 @@ enum Tool: Int, CaseIterable {
             return 4...60
         case .text:
             return 8...72
+        case .shape:
+            return 0...20
         }
     }
 
@@ -89,7 +117,7 @@ enum Tool: Int, CaseIterable {
         switch self {
         case .select, .eraser:
             return false
-        case .highlight, .underline, .strike, .pen, .marker, .text:
+        case .highlight, .underline, .strike, .pen, .marker, .text, .shape:
             return true
         }
     }
@@ -98,7 +126,7 @@ enum Tool: Int, CaseIterable {
         switch self {
         case .select, .eraser:
             return .clear
-        case .highlight, .marker:
+        case .highlight, .marker, .shape:
             return .systemYellow
         case .underline, .strike:
             return .systemRed
@@ -119,6 +147,8 @@ enum Tool: Int, CaseIterable {
             return 16
         case .text:
             return 16
+        case .shape:
+            return 2
         case .eraser:
             return 16
         }
@@ -165,9 +195,36 @@ final class ToolState {
         }
     }
 
+    var shapeKind: ShapeKind {
+        didSet {
+            if shapeKind != oldValue {
+                defaults.set(shapeKind.rawValue, forKey: "shapeKind")
+                notify()
+            }
+        }
+    }
+
+    var shapeHighlightFill: Bool {
+        didSet {
+            if shapeHighlightFill != oldValue {
+                defaults.set(shapeHighlightFill, forKey: "shapeHighlightFill")
+                notify()
+            }
+        }
+    }
+
     private init() {
         let savedMode = defaults.object(forKey: "eraserMode") as? Int
         self.eraserMode = savedMode.flatMap(EraserMode.init(rawValue:)) ?? .whole
+
+        let savedShape = defaults.object(forKey: "shapeKind") as? Int
+        self.shapeKind = savedShape.flatMap(ShapeKind.init(rawValue:)) ?? .box
+
+        if defaults.object(forKey: "shapeHighlightFill") != nil {
+            self.shapeHighlightFill = defaults.bool(forKey: "shapeHighlightFill")
+        } else {
+            self.shapeHighlightFill = true
+        }
 
         for t in Tool.allCases {
             colors[t] = loadColor(for: t) ?? t.defaultColor

@@ -10,7 +10,7 @@ private final class ColorSwatchButton: NSButton {
 
     init(color: NSColor, name: String) {
         self.swatchColor = color
-        super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+        super.init(frame: NSRect(x: 0, y: 0, width: 16, height: 16))
         title = ""
         isBordered = false
         toolTip = name
@@ -23,11 +23,11 @@ private final class ColorSwatchButton: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        NSSize(width: 18, height: 18)
+        NSSize(width: 16, height: 16)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let circleRect = bounds.insetBy(dx: 2, dy: 2)
+        let circleRect = bounds.insetBy(dx: 1.5, dy: 1.5)
         let circle = NSBezierPath(ovalIn: circleRect)
         let alpha: CGFloat = isEnabled ? 1.0 : 0.35
         swatchColor.withAlphaComponent(alpha).setFill()
@@ -41,10 +41,10 @@ private final class ColorSwatchButton: NSButton {
         }
 
         if isSelectedSwatch && isEnabled {
-            let ringRect = bounds.insetBy(dx: 0.8, dy: 0.8)
+            let ringRect = bounds.insetBy(dx: 0.7, dy: 0.7)
             let ring = NSBezierPath(ovalIn: ringRect)
             NSColor.controlAccentColor.setStroke()
-            ring.lineWidth = 2.0
+            ring.lineWidth = 1.8
             ring.stroke()
         }
     }
@@ -61,6 +61,11 @@ final class ToolBarView: NSVisualEffectView {
 
     private let sidebarButton = NSButton()
     private let toolSegment = NSSegmentedControl()
+
+    private let shapeControlsStack = NSStackView()
+    private let shapeKindSegment = NSSegmentedControl()
+    private let shapeFillButton = NSButton()
+
     private let swatchStack = NSStackView()
     private var swatchButtons: [ColorSwatchButton] = []
     private let colorWell = NSColorWell()
@@ -110,7 +115,7 @@ final class ToolBarView: NSVisualEffectView {
         let stack = NSStackView()
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 6
+        stack.spacing = 5
         stack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
@@ -145,7 +150,7 @@ final class ToolBarView: NSVisualEffectView {
             } else {
                 toolSegment.setLabel(tool.title, forSegment: idx)
             }
-            toolSegment.setWidth(28, forSegment: idx)
+            toolSegment.setWidth(25, forSegment: idx)
             toolSegment.setToolTip("\(tool.title) (⌘\(tool.rawValue)) — Click again or press Esc for Mouse mode", forSegment: idx)
         }
         toolSegment.target = self
@@ -160,10 +165,44 @@ final class ToolBarView: NSVisualEffectView {
         sep.heightAnchor.constraint(equalToConstant: 24).isActive = true
         stack.addArrangedSubview(sep)
 
+        // 3b. Shape controls (visible only when Shape is active)
+        shapeControlsStack.orientation = .horizontal
+        shapeControlsStack.alignment = .centerY
+        shapeControlsStack.spacing = 4
+
+        shapeKindSegment.segmentStyle = .texturedRounded
+        shapeKindSegment.trackingMode = .selectOne
+        shapeKindSegment.segmentCount = ShapeKind.allCases.count
+        for (idx, kind) in ShapeKind.allCases.enumerated() {
+            if let img = NSImage(systemSymbolName: kind.symbolName, accessibilityDescription: kind.title) {
+                shapeKindSegment.setImage(img, forSegment: idx)
+            } else {
+                shapeKindSegment.setLabel(kind.title, forSegment: idx)
+            }
+            shapeKindSegment.setWidth(25, forSegment: idx)
+            shapeKindSegment.setToolTip(kind.title, forSegment: idx)
+        }
+        shapeKindSegment.target = self
+        shapeKindSegment.action = #selector(shapeKindChanged)
+        shapeControlsStack.addArrangedSubview(shapeKindSegment)
+
+        shapeFillButton.bezelStyle = .texturedRounded
+        shapeFillButton.setButtonType(.pushOnPushOff)
+        shapeFillButton.image = NSImage(systemSymbolName: "drop.fill", accessibilityDescription: "Highlight Fill")
+        if shapeFillButton.image == nil {
+            shapeFillButton.title = "HL"
+        }
+        shapeFillButton.toolTip = "Highlight Fill — tints background without covering text"
+        shapeFillButton.target = self
+        shapeFillButton.action = #selector(shapeFillToggled)
+        shapeControlsStack.addArrangedSubview(shapeFillButton)
+        shapeControlsStack.isHidden = true
+        stack.addArrangedSubview(shapeControlsStack)
+
         // 4. 12 Color Swatches
         swatchStack.orientation = .horizontal
         swatchStack.alignment = .centerY
-        swatchStack.spacing = 2
+        swatchStack.spacing = 1.5
         for (idx, item) in ToolState.swatches.enumerated() {
             let btn = ColorSwatchButton(color: item.color, name: item.name)
             btn.tag = idx
@@ -176,7 +215,7 @@ final class ToolBarView: NSVisualEffectView {
 
         // 5. ColorWell
         colorWell.translatesAutoresizingMaskIntoConstraints = false
-        colorWell.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        colorWell.widthAnchor.constraint(equalToConstant: 26).isActive = true
         colorWell.heightAnchor.constraint(equalToConstant: 22).isActive = true
         colorWell.toolTip = "Custom Color"
         colorWell.target = self
@@ -186,7 +225,7 @@ final class ToolBarView: NSVisualEffectView {
         // 5b. Eraser mode toggle (shown instead of color controls when Eraser is active)
         eraserModeSegment.segmentStyle = .texturedRounded
         eraserModeSegment.font = NSFont.systemFont(ofSize: 11)
-        eraserModeSegment.setToolTip("Whole — Touch any mark, highlight, or note to erase it", forSegment: 0)
+        eraserModeSegment.setToolTip("Whole — Touch any mark, highlight, shape, or note to erase it", forSegment: 0)
         eraserModeSegment.setToolTip("Partial — Erase parts of pen & marker strokes", forSegment: 1)
         eraserModeSegment.target = self
         eraserModeSegment.action = #selector(eraserModeChanged)
@@ -199,7 +238,7 @@ final class ToolBarView: NSVisualEffectView {
         stack.addArrangedSubview(sizeCaption)
 
         sizeSlider.translatesAutoresizingMaskIntoConstraints = false
-        let sliderWidth = sizeSlider.widthAnchor.constraint(equalToConstant: 90)
+        let sliderWidth = sizeSlider.widthAnchor.constraint(equalToConstant: 76)
         sliderWidth.priority = .defaultHigh
         sliderWidth.isActive = true
         sizeSlider.isContinuous = true
@@ -261,6 +300,15 @@ final class ToolBarView: NSVisualEffectView {
         let tool = toolState.tool
         for (idx, t) in Tool.toolbarTools.enumerated() {
             toolSegment.setSelected(t == tool, forSegment: idx)
+        }
+
+        let isShape = (tool == .shape)
+        shapeControlsStack.isHidden = !isShape
+        if isShape {
+            shapeKindSegment.selectedSegment = toolState.shapeKind.rawValue
+            let allowsFill = (toolState.shapeKind != .arrow)
+            shapeFillButton.isHidden = !allowsFill
+            shapeFillButton.state = toolState.shapeHighlightFill ? .on : .off
         }
 
         let isEraser = (tool == .eraser)
@@ -340,6 +388,16 @@ final class ToolBarView: NSVisualEffectView {
         }
     }
 
+    @objc private func shapeKindChanged() {
+        if let kind = ShapeKind(rawValue: shapeKindSegment.selectedSegment) {
+            toolState.shapeKind = kind
+        }
+    }
+
+    @objc private func shapeFillToggled() {
+        toolState.shapeHighlightFill = (shapeFillButton.state == .on)
+    }
+
     @objc private func eraserModeChanged() {
         if let mode = EraserMode(rawValue: eraserModeSegment.selectedSegment) {
             toolState.eraserMode = mode
@@ -353,6 +411,10 @@ final class ToolBarView: NSVisualEffectView {
         } else if tool == .select {
             toolState.tool = .select
         }
+    }
+
+    func simulateShapeKindTap(_ kind: ShapeKind) {
+        toolState.shapeKind = kind
     }
 
     @objc private func swatchTapped(_ sender: ColorSwatchButton) {
