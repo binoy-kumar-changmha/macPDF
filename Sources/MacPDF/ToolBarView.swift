@@ -52,6 +52,7 @@ private final class ColorSwatchButton: NSButton {
 
 final class ToolBarView: NSVisualEffectView {
     var onSidebar: (() -> Void)?
+    var onPageOverview: (() -> Void)?
     var onZoomIn: (() -> Void)?
     var onZoomOut: (() -> Void)?
     var onFit: (() -> Void)?
@@ -60,6 +61,7 @@ final class ToolBarView: NSVisualEffectView {
     private var observerId: UUID?
 
     private let sidebarButton = NSButton()
+    private let pageOverviewButton = NSButton()
     private let toolSegment = NSSegmentedControl()
 
     private let shapeControlsStack = NSStackView()
@@ -107,6 +109,11 @@ final class ToolBarView: NSVisualEffectView {
         pageLabel.stringValue = text
     }
 
+    func setPageOverviewActive(_ active: Bool) {
+        pageOverviewButton.state = active ? .on : .off
+        pageOverviewButton.contentTintColor = active ? .controlAccentColor : nil
+    }
+
     private func setup() {
         material = .titlebar
         blendingMode = .withinWindow
@@ -128,7 +135,7 @@ final class ToolBarView: NSVisualEffectView {
             heightAnchor.constraint(equalToConstant: 44)
         ])
 
-        // 1. Sidebar toggle
+        // 1. Sidebar toggle & Page Grid Overview toggle
         sidebarButton.bezelStyle = .texturedRounded
         sidebarButton.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Toggle Sidebar")
         if sidebarButton.image == nil {
@@ -138,6 +145,17 @@ final class ToolBarView: NSVisualEffectView {
         sidebarButton.target = self
         sidebarButton.action = #selector(sidebarTapped)
         stack.addArrangedSubview(sidebarButton)
+
+        pageOverviewButton.bezelStyle = .texturedRounded
+        pageOverviewButton.setButtonType(.toggle)
+        pageOverviewButton.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "Page Grid & Extract")
+        if pageOverviewButton.image == nil {
+            pageOverviewButton.title = "Pages"
+        }
+        pageOverviewButton.toolTip = "Page Grid & Extract Pages (⌥⌘G)"
+        pageOverviewButton.target = self
+        pageOverviewButton.action = #selector(pageOverviewTapped)
+        stack.addArrangedSubview(pageOverviewButton)
 
         // 2. Segmented annotation tools (Mouse mode is default when none selected)
         let tools = Tool.toolbarTools
@@ -235,11 +253,12 @@ final class ToolBarView: NSVisualEffectView {
         // 6. Size Slider
         sizeCaption.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         sizeCaption.textColor = .secondaryLabelColor
+        sizeCaption.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(sizeCaption)
 
         sizeSlider.translatesAutoresizingMaskIntoConstraints = false
         let sliderWidth = sizeSlider.widthAnchor.constraint(equalToConstant: 76)
-        sliderWidth.priority = .defaultHigh
+        sliderWidth.priority = NSLayoutConstraint.Priority(400)
         sliderWidth.isActive = true
         sizeSlider.isContinuous = true
         sizeSlider.target = self
@@ -263,6 +282,7 @@ final class ToolBarView: NSVisualEffectView {
         pageLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         pageLabel.textColor = .secondaryLabelColor
         pageLabel.setContentHuggingPriority(.required, for: .horizontal)
+        pageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(pageLabel)
 
         // 9. Zoom controls
@@ -369,6 +389,7 @@ final class ToolBarView: NSVisualEffectView {
     }
 
     @objc private func sidebarTapped() { onSidebar?() }
+    @objc private func pageOverviewTapped() { onPageOverview?() }
     @objc private func zoomOutTapped() { onZoomOut?() }
     @objc private func zoomInTapped() { onZoomIn?() }
     @objc private func fitTapped() { onFit?() }

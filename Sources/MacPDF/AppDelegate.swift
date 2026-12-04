@@ -1,6 +1,6 @@
 import AppKit
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = true
         buildMainMenu()
@@ -64,6 +64,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fileMenu.addItem(saveAs)
         fileMenu.addItem(withTitle: "Revert to Saved", action: #selector(NSDocument.revertToSaved(_:)), keyEquivalent: "")
         fileMenu.addItem(.separator())
+        let extractItem = NSMenuItem(
+            title: "Extract Pages…",
+            action: #selector(DocumentWindowController.extractSelectedPagesAction(_:)),
+            keyEquivalent: "e"
+        )
+        extractItem.keyEquivalentModifierMask = [.command, .shift]
+        fileMenu.addItem(extractItem)
+        fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Print…", action: #selector(NSDocument.printDocument(_:)), keyEquivalent: "p")
 
         // Edit menu
@@ -111,6 +119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let sidebar = NSMenuItem(title: "Toggle Sidebar", action: #selector(DocumentWindowController.toggleSidebarAction(_:)), keyEquivalent: "s")
         sidebar.keyEquivalentModifierMask = [.command, .option]
         viewMenu.addItem(sidebar)
+        let pageGrid = NSMenuItem(title: "Page Grid & Extract", action: #selector(DocumentWindowController.togglePageOverviewAction(_:)), keyEquivalent: "g")
+        pageGrid.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(pageGrid)
         viewMenu.addItem(.separator())
         viewMenu.addItem(withTitle: "Next Page", action: #selector(DocumentWindowController.nextPageAction(_:)), keyEquivalent: String(UnicodeScalar(NSRightArrowFunctionKey)!))
         viewMenu.addItem(withTitle: "Previous Page", action: #selector(DocumentWindowController.prevPageAction(_:)), keyEquivalent: String(UnicodeScalar(NSLeftArrowFunctionKey)!))

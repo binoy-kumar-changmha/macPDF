@@ -1,11 +1,14 @@
 import AppKit
 import PDFKit
+import UniformTypeIdentifiers
 
 final class DocumentWindowController: NSWindowController, NSMenuItemValidation, NSWindowDelegate {
     private let toolbarView = ToolBarView()
     private let splitView = NSSplitView()
     private let thumbnailView = PDFThumbnailView()
     private let pdfView = AnnotatingPDFView()
+    private let pageOverviewView = PageOverviewView()
+    private(set) var isPageOverviewVisible = false
 
     private var toolObserverId: UUID?
     private var pageObserver: NSObjectProtocol?
@@ -14,6 +17,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
 
     var annotatingPDFView: AnnotatingPDFView { pdfView }
     var toolbar: ToolBarView { toolbarView }
+    var overviewViewForTest: PageOverviewView { pageOverviewView }
     var sidebarWidth: CGFloat { thumbnailView.frame.width }
 
     init() {
@@ -23,7 +27,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 920, height: 500)
+        window.minSize = NSSize(width: 980, height: 500)
         window.center()
         window.setFrameAutosaveName("MacPDFWindow")
         window.tabbingMode = .preferred
@@ -70,9 +74,12 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         splitView.translatesAutoresizingMaskIntoConstraints = false
         splitView.isVertical = true
         splitView.dividerStyle = .thin
+        pageOverviewView.translatesAutoresizingMaskIntoConstraints = false
+        pageOverviewView.isHidden = true
 
         contentView.addSubview(toolbarView)
         contentView.addSubview(splitView)
+        contentView.addSubview(pageOverviewView)
 
         NSLayoutConstraint.activate([
             toolbarView.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -82,7 +89,12 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
             splitView.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
             splitView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             splitView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            splitView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+            splitView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            pageOverviewView.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
+            pageOverviewView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            pageOverviewView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            pageOverviewView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
         ])
 
         thumbnailView.frame = NSRect(x: 0, y: 0, width: 160, height: 800)
@@ -110,12 +122,33 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         splitView.setHoldingPriority(.defaultLow, forSubviewAt: 1)
 
         toolbarView.onSidebar = { [weak self] in self?.toggleSidebarAction(nil) }
+        toolbarView.onPageOverview = { [weak self] in self?.togglePageOverviewAction(nil) }
         toolbarView.onZoomIn = { [weak self] in self?.zoomInAction(nil) }
         toolbarView.onZoomOut = { [weak self] in self?.zoomOutAction(nil) }
         toolbarView.onFit = { [weak self] in self?.zoomFitAction(nil) }
 
+        pageOverviewView.onClose = { [weak self] in
+            self?.setPageOverviewVisible(false)
+        }
+        pageOverviewView.onOpenPage = { [weak self] pageIndex in
+            guard let self else { return }
+            self.setPageOverviewVisible(false)
+            if let page = self.pdfView.document?.page(at: pageIndex) {
+                self.pdfView.go(to: page)
+            }
+            self.updatePageLabel()
+        }
+        pageOverviewView.onExtract = { [weak self] indices in
+            self?.presentExtractSavePanel(for: indices)
+        }
+
         toolObserverId = ToolState.shared.addObserver { [weak self] in
-            self?.pdfView.applyPendingSelectionForToolChange()
+            guard let self else { return }
+            let isFocusedWindow = (self.window?.isKeyWindow == true || self.window?.isMainWindow == true)
+            if isFocusedWindow && self.isPageOverviewVisible && ToolState.shared.tool != .select {
+                self.setPageOverviewVisible(false)
+            }
+            self.pdfView.applyPendingSelectionForToolChange()
         }
 
         pageObserver = NotificationCenter.default.addObserver(
@@ -133,6 +166,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
                 queue: .main
             ) { [weak self] _ in
                 self?.pdfView.cancelActiveInteractionsOnly()
+                self?.pageOverviewView.cancelPendingInteractions()
             }
         }
     }
@@ -141,13 +175,18 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         pdfView.resetTransientState()
         pdfView.document = doc.pdf
         pdfView.docUndo = doc.undoManager
-        window?.makeFirstResponder(pdfView)
         updatePageLabel()
 
         if let pdf = doc.pdf, pdf.isLocked {
+            setPageOverviewVisible(false)
             DispatchQueue.main.async { [weak self] in
                 self?.promptForPassword()
             }
+        } else if isPageOverviewVisible {
+            pageOverviewView.configure(document: doc.pdf, preserveSelection: false)
+            pageOverviewView.focusGrid()
+        } else {
+            window?.makeFirstResponder(pdfView)
         }
     }
 
@@ -253,23 +292,145 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
     }
 
     @objc func zoomInAction(_ sender: Any?) {
+        if isPageOverviewVisible {
+            pageOverviewView.zoomInGrid()
+            return
+        }
         pdfView.zoomIn(sender)
         pdfView.scheduleRefreshAnnotationLayerScale()
     }
 
     @objc func zoomOutAction(_ sender: Any?) {
+        if isPageOverviewVisible {
+            pageOverviewView.zoomOutGrid()
+            return
+        }
         pdfView.zoomOut(sender)
         pdfView.scheduleRefreshAnnotationLayerScale()
     }
 
     @objc func zoomFitAction(_ sender: Any?) {
+        if isPageOverviewVisible {
+            pageOverviewView.resetGridZoom()
+            return
+        }
         pdfView.autoScales = true
         pdfView.scheduleRefreshAnnotationLayerScale()
     }
 
     @objc func toggleSidebarAction(_ sender: Any?) {
+        if isPageOverviewVisible {
+            setPageOverviewVisible(false)
+        }
         thumbnailView.isHidden.toggle()
         splitView.adjustSubviews()
+    }
+
+    @objc func togglePageOverviewAction(_ sender: Any?) {
+        guard let doc = pdfView.document, !doc.isLocked, doc.pageCount > 0 else { return }
+        setPageOverviewVisible(!isPageOverviewVisible)
+    }
+
+    @objc func extractSelectedPagesAction(_ sender: Any?) {
+        guard let doc = pdfView.document, !doc.isLocked, doc.pageCount > 0 else { return }
+        if !isPageOverviewVisible {
+            setPageOverviewVisible(true)
+            return
+        }
+        let selected = pageOverviewView.selectedPageIndices
+        guard !selected.isEmpty else { return }
+        presentExtractSavePanel(for: selected)
+    }
+
+    func setPageOverviewVisible(_ visible: Bool) {
+        if visible {
+            guard let doc = pdfView.document, !doc.isLocked, doc.pageCount > 0 else { return }
+            pdfView.commitPendingEditsBeforeClose()
+            if ToolState.shared.tool != .select {
+                ToolState.shared.tool = .select
+            }
+            pageOverviewView.configure(document: doc, preserveSelection: false)
+            isPageOverviewVisible = true
+            pageOverviewView.isHidden = false
+            splitView.isHidden = true
+            toolbarView.setPageOverviewActive(true)
+            pageOverviewView.focusGrid()
+        } else {
+            pageOverviewView.cancelPendingInteractions()
+            isPageOverviewVisible = false
+            pageOverviewView.isHidden = true
+            splitView.isHidden = false
+            toolbarView.setPageOverviewActive(false)
+            window?.makeFirstResponder(pdfView)
+        }
+    }
+
+    private func presentExtractSavePanel(for indices: [Int]) {
+        guard let window, let sourceDoc = pdfView.document, !sourceDoc.isLocked else { return }
+        pdfView.commitPendingEditsBeforeClose()
+        guard let extracted = PDFPageExtractor.extract(pages: indices, from: sourceDoc) else { return }
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        panel.title = "Extract Pages"
+        panel.prompt = "Extract"
+        panel.nameFieldStringValue = PDFPageExtractor.suggestedFilename(
+            for: (document as? PDFDoc)?.fileURL,
+            indices: indices
+        )
+        if let dir = (document as? PDFDoc)?.fileURL?.deletingLastPathComponent() {
+            panel.directoryURL = dir
+        }
+
+        let openCheck = NSButton(checkboxWithTitle: "Open extracted PDF in a new tab", target: nil, action: nil)
+        openCheck.state = .on
+        let accessory = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 32))
+        openCheck.translatesAutoresizingMaskIntoConstraints = false
+        accessory.addSubview(openCheck)
+        NSLayoutConstraint.activate([
+            openCheck.leadingAnchor.constraint(equalTo: accessory.leadingAnchor, constant: 12),
+            openCheck.trailingAnchor.constraint(lessThanOrEqualTo: accessory.trailingAnchor, constant: -12),
+            openCheck.centerYAnchor.constraint(equalTo: accessory.centerYAnchor)
+        ])
+        panel.accessoryView = accessory
+
+        let currentDocURL = (document as? PDFDoc)?.fileURL?.standardizedFileURL
+        panel.beginSheetModal(for: window) { [weak self, weak window] response in
+            guard response == .OK, let destURL = panel.url else { return }
+            if let currentDocURL, destURL.standardizedFileURL == currentDocURL {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Cannot Overwrite Open Document"
+                alert.informativeText = "Please choose a different filename for the extracted PDF."
+                if let window {
+                    alert.beginSheetModal(for: window)
+                } else {
+                    alert.runModal()
+                }
+                return
+            }
+            if !extracted.write(to: destURL) {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Could not save extracted PDF"
+                alert.informativeText = "MacPDF was unable to write to \"\(destURL.lastPathComponent)\"."
+                if let window {
+                    alert.beginSheetModal(for: window)
+                } else {
+                    alert.runModal()
+                }
+                return
+            }
+
+            if openCheck.state == .on {
+                NSDocumentController.shared.openDocument(withContentsOf: destURL, display: true) { newDoc, _, _ in
+                    if newDoc != nil {
+                        self?.setPageOverviewVisible(false)
+                    }
+                }
+            }
+        }
     }
 
     @objc func nextPageAction(_ sender: Any?) {
@@ -281,7 +442,8 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        let unlocked = (pdfView.document != nil) && !(pdfView.document?.isLocked ?? true)
+        let hasPages = (pdfView.document?.pageCount ?? 0) > 0
+        let unlocked = (pdfView.document != nil) && !(pdfView.document?.isLocked ?? true) && hasPages
         switch menuItem.action {
         case #selector(selectToolFromMenu(_:)):
             menuItem.state = (menuItem.tag == ToolState.shared.tool.rawValue) ? .on : .off
@@ -289,15 +451,20 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         case #selector(deselectToolAction(_:)):
             return unlocked && ToolState.shared.tool != .select
         case #selector(zoomInAction(_:)):
-            return unlocked && pdfView.canZoomIn
+            return unlocked && (isPageOverviewVisible ? pageOverviewView.canZoomInGrid : pdfView.canZoomIn)
         case #selector(zoomOutAction(_:)):
-            return unlocked && pdfView.canZoomOut
+            return unlocked && (isPageOverviewVisible ? pageOverviewView.canZoomOutGrid : pdfView.canZoomOut)
         case #selector(zoomFitAction(_:)), #selector(toggleSidebarAction(_:)):
             return unlocked
+        case #selector(togglePageOverviewAction(_:)):
+            menuItem.state = isPageOverviewVisible ? .on : .off
+            return unlocked
+        case #selector(extractSelectedPagesAction(_:)):
+            return unlocked && (!isPageOverviewVisible || !pageOverviewView.selectedPageIndices.isEmpty)
         case #selector(nextPageAction(_:)):
-            return unlocked && pdfView.canGoToNextPage
+            return unlocked && !isPageOverviewVisible && pdfView.canGoToNextPage
         case #selector(prevPageAction(_:)):
-            return unlocked && pdfView.canGoToPreviousPage
+            return unlocked && !isPageOverviewVisible && pdfView.canGoToPreviousPage
         default:
             return true
         }

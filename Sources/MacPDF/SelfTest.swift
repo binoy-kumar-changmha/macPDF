@@ -2,6 +2,15 @@ import AppKit
 import CoreText
 import PDFKit
 
+private final class UITestAppDelegate: AppDelegate {
+    override func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool { false }
+    func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        sender.reply(toOpenOrPrint: .success)
+    }
+    func application(_ sender: NSApplication, openFile filename: String) -> Bool { true }
+    func application(_ application: NSApplication, open urls: [URL]) {}
+}
+
 enum SelfTest {
     static func run(dir: String) -> Int32 {
         var passed = true
@@ -205,6 +214,96 @@ enum SelfTest {
         }
         check(rPage0.annotations.count == countBefore - 1, "removing ink drops annotation count by 1")
 
+        // 9. Multi-page extraction & range formatting test
+        check(PDFPageExtractor.formatPageRanges([0, 1, 2, 4, 6, 7]) == "1-3, 5, 7-8", "formatPageRanges formats contiguous and single pages")
+        check(
+            PDFPageExtractor.suggestedFilename(for: URL(fileURLWithPath: "/tmp/Lecture.pdf"), indices: [3, 0, 1]) == "Lecture (Pages 1-2, 4).pdf",
+            "suggestedFilename formats source name + page ranges"
+        )
+        let manyEven = stride(from: 0, to: 140, by: 2).map { $0 }
+        check(
+            PDFPageExtractor.suggestedFilename(for: URL(fileURLWithPath: "/tmp/HugeDoc.pdf"), indices: manyEven).utf8.count <= 200,
+            "suggestedFilename truncates long disjoint page ranges within filename limit"
+        )
+
+        // Verify password-unlocked PDF extraction produces unlocked readable pages
+        do {
+            let encData = NSMutableData()
+            var encBox = CGRect(x: 0, y: 0, width: 300, height: 300)
+            if let consumer = CGDataConsumer(data: encData),
+               let eCtx = CGContext(consumer: consumer, mediaBox: &encBox, [
+                   kCGPDFContextUserPassword: "pw",
+                   kCGPDFContextOwnerPassword: "pw"
+               ] as CFDictionary) {
+                for idx in 1...3 {
+                    eCtx.beginPDFPage(nil)
+                    drawText("Encrypted Page \(idx)", at: CGPoint(x: 40, y: 200), font: font, in: eCtx)
+                    eCtx.endPDFPage()
+                }
+                eCtx.closePDF()
+            }
+            if let encDoc = PDFDocument(data: encData as Data), encDoc.unlock(withPassword: "pw") {
+                let encExtracted = PDFPageExtractor.extract(pages: [1], from: encDoc)
+                let roundData = encExtracted?.dataRepresentation()
+                let checkEnc = roundData.flatMap { PDFDocument(data: $0) }
+                check(checkEnc?.isLocked == false && checkEnc?.pageCount == 1, "password-unlocked PDF extracts unlocked readable page")
+            } else {
+                check(false, "create & unlock encrypted test PDF")
+            }
+        }
+
+        let multiURL = dirURL.appendingPathComponent("multipage.pdf")
+        let extractedURL = dirURL.appendingPathComponent("extracted.pdf")
+        if let mCtx = CGContext(multiURL as CFURL, mediaBox: &mediaBox, nil) {
+            for idx in 1...4 {
+                mCtx.beginPDFPage(nil)
+                drawText("Multipage Page \(idx)", at: CGPoint(x: 72, y: 700), font: font, in: mCtx)
+                mCtx.endPDFPage()
+            }
+            mCtx.closePDF()
+        }
+        if let multiDoc = PDFDocument(url: multiURL),
+           let mp1 = multiDoc.page(at: 1),
+           let mp3 = multiDoc.page(at: 3) {
+            multiDoc.delegate = PDFDocAnnotationDelegate.shared
+            let boxAnn = AnnotationFactory.shape(kind: .box, bounds: CGRect(x: 70, y: 685, width: 180, height: 35), borderWidth: 2, color: .systemYellow, highlightFill: true)
+            mp1.addAnnotation(boxAnn)
+            let p2Note = AnnotationFactory.freeText("Page 2 Note", at: CGPoint(x: 80, y: 620), fontSize: 16, color: .black)
+            mp1.addAnnotation(p2Note)
+            let p4Note = AnnotationFactory.freeText("Page 4 Note", at: CGPoint(x: 80, y: 620), fontSize: 16, color: .systemBlue)
+            mp3.addAnnotation(p4Note)
+
+            let extDoc = PDFPageExtractor.extract(pages: [3, 1, 1], from: multiDoc)
+            check(extDoc?.pageCount == 2, "PDFPageExtractor extracts deduplicated sorted subset of 2 pages")
+            check(multiDoc.pageCount == 4 && multiDoc.page(at: 1)?.document === multiDoc, "PDFPageExtractor does not mutate or reparent source pages")
+            if let extDoc {
+                let extWrote = extDoc.write(to: extractedURL)
+                check(extWrote, "extracted.pdf written successfully")
+                if let reloadedExt = PDFDocument(url: extractedURL) {
+                    reloadedExt.delegate = PDFDocAnnotationDelegate.shared
+                    check(reloadedExt.pageCount == 2, "reloaded extracted.pdf has 2 pages")
+                    let ep0 = reloadedExt.page(at: 0)
+                    let ep1 = reloadedExt.page(at: 1)
+                    check(
+                        ep0?.annotations.contains { $0.type == "FreeText" && $0.contents == "Page 2 Note" } == true,
+                        "extracted page 1 preserves Page 2 Note"
+                    )
+                    check(
+                        ep0?.annotations.contains { $0.type == "Square" } == true,
+                        "extracted page 1 preserves Multiply Box shape"
+                    )
+                    check(
+                        ep1?.annotations.contains { $0.type == "FreeText" && $0.contents == "Page 4 Note" } == true,
+                        "extracted page 2 preserves Page 4 Note"
+                    )
+                } else {
+                    check(false, "reload extracted.pdf")
+                }
+            }
+        } else {
+            check(false, "create and load multipage.pdf")
+        }
+
         return passed ? 0 : 1
     }
 
@@ -232,7 +331,7 @@ enum SelfTest {
         }
 
         let app = NSApplication.shared
-        let delegate = AppDelegate()
+        let delegate = UITestAppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.regular)
         app.finishLaunching()
@@ -266,8 +365,9 @@ enum SelfTest {
         }
 
         window.setContentSize(NSSize(width: 1100, height: 800))
-        window.makeKeyAndOrderFront(nil)
+        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
         app.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
         window.layoutIfNeeded()
         pump(0.35)
 
@@ -301,10 +401,33 @@ enum SelfTest {
         pdfView.go(to: CGRect(x: 0, y: pageBounds.height - 200, width: pageBounds.width, height: 200), on: page0)
         pump(0.15)
 
+        func sendMouseEvents(_ events: [NSEvent], in win: NSWindow) {
+            if win.isKeyWindow {
+                for ev in events { win.sendEvent(ev) }
+                return
+            }
+            var capturedView: NSView?
+            for ev in events {
+                switch ev.type {
+                case .leftMouseDown:
+                    capturedView = win.contentView?.superview?.hitTest(ev.locationInWindow)
+                    capturedView?.mouseDown(with: ev)
+                case .leftMouseDragged:
+                    capturedView?.mouseDragged(with: ev)
+                case .leftMouseUp:
+                    capturedView?.mouseUp(with: ev)
+                    capturedView = nil
+                default:
+                    win.sendEvent(ev)
+                }
+            }
+        }
+
         func sendDrag(from startPagePt: CGPoint, to endPagePt: CGPoint, steps: Int = 6) {
             let startWin = pdfView.convert(pdfView.convert(startPagePt, from: page0), to: nil)
             let endWin = pdfView.convert(pdfView.convert(endPagePt, from: page0), to: nil)
             let t0 = ProcessInfo.processInfo.systemUptime
+            var evs: [NSEvent] = []
             if let down = NSEvent.mouseEvent(
                 with: .leftMouseDown,
                 location: startWin,
@@ -316,7 +439,7 @@ enum SelfTest {
                 clickCount: 1,
                 pressure: 1
             ) {
-                window.sendEvent(down)
+                evs.append(down)
             }
             for i in 1...steps {
                 let frac = CGFloat(i) / CGFloat(steps)
@@ -335,7 +458,7 @@ enum SelfTest {
                     clickCount: 1,
                     pressure: 1
                 ) {
-                    window.sendEvent(drag)
+                    evs.append(drag)
                 }
             }
             if let up = NSEvent.mouseEvent(
@@ -349,8 +472,9 @@ enum SelfTest {
                 clickCount: 1,
                 pressure: 1
             ) {
-                window.sendEvent(up)
+                evs.append(up)
             }
+            sendMouseEvents(evs, in: window)
             pump(0.1)
         }
 
@@ -394,17 +518,19 @@ enum SelfTest {
             }
             let winPts = curvePts.map { pdfView.convert(pdfView.convert($0, from: page0), to: nil) }
             let t0 = ProcessInfo.processInfo.systemUptime
+            var evs: [NSEvent] = []
             if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: winPts[0], modifierFlags: [], timestamp: t0, windowNumber: window.windowNumber, context: nil, eventNumber: 150, clickCount: 1, pressure: 1) {
-                window.sendEvent(down)
+                evs.append(down)
             }
             for (idx, wp) in winPts.dropFirst().enumerated() {
                 if let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: wp, modifierFlags: [], timestamp: t0 + Double(idx + 1) * 0.01, windowNumber: window.windowNumber, context: nil, eventNumber: 150, clickCount: 1, pressure: 1) {
-                    window.sendEvent(drag)
+                    evs.append(drag)
                 }
             }
             if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: winPts.last!, modifierFlags: [], timestamp: t0 + 0.15, windowNumber: window.windowNumber, context: nil, eventNumber: 150, clickCount: 1, pressure: 1) {
-                window.sendEvent(up)
+                evs.append(up)
             }
+            sendMouseEvents(evs, in: window)
             pump(0.1)
         }
         let inkCountAfterPen = page0.annotations.filter { $0.type == "Ink" }.count
@@ -425,12 +551,14 @@ enum SelfTest {
         func sendClick(atPagePoint pt: CGPoint) {
             let winPt = pdfView.convert(pdfView.convert(pt, from: page0), to: nil)
             let t0 = ProcessInfo.processInfo.systemUptime
+            var evs: [NSEvent] = []
             if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: winPt, modifierFlags: [], timestamp: t0, windowNumber: window.windowNumber, context: nil, eventNumber: 200, clickCount: 1, pressure: 1) {
-                window.sendEvent(down)
+                evs.append(down)
             }
             if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: winPt, modifierFlags: [], timestamp: t0 + 0.02, windowNumber: window.windowNumber, context: nil, eventNumber: 200, clickCount: 1, pressure: 1) {
-                window.sendEvent(up)
+                evs.append(up)
             }
+            sendMouseEvents(evs, in: window)
             pump(0.1)
         }
 
@@ -572,17 +700,19 @@ enum SelfTest {
             }
             let winPts = shakyCurve.map { pdfView.convert(pdfView.convert($0, from: page0), to: nil) }
             let t0 = ProcessInfo.processInfo.systemUptime
+            var evs: [NSEvent] = []
             if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: winPts[0], modifierFlags: [], timestamp: t0, windowNumber: window.windowNumber, context: nil, eventNumber: 250, clickCount: 1, pressure: 1) {
-                window.sendEvent(down)
+                evs.append(down)
             }
             for (idx, wp) in winPts.dropFirst().enumerated() {
                 if let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: wp, modifierFlags: [], timestamp: t0 + Double(idx + 1) * 0.01, windowNumber: window.windowNumber, context: nil, eventNumber: 250, clickCount: 1, pressure: 1) {
-                    window.sendEvent(drag)
+                    evs.append(drag)
                 }
             }
             if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: winPts.last!, modifierFlags: [], timestamp: t0 + 0.18, windowNumber: window.windowNumber, context: nil, eventNumber: 250, clickCount: 1, pressure: 1) {
-                window.sendEvent(up)
+                evs.append(up)
             }
+            sendMouseEvents(evs, in: window)
             pump(0.1)
         }
         let arrowAnn = page0.annotations.last { MacPDFAnnotationTag.isArrow($0) }
@@ -763,19 +893,21 @@ enum SelfTest {
                 let sWinStart = sPDFView.convert(sPDFView.convert(startPt, from: sPage), to: nil)
                 let sWinEnd = sPDFView.convert(sPDFView.convert(endPt, from: sPage), to: nil)
                 let t0 = ProcessInfo.processInfo.systemUptime
+                var evs: [NSEvent] = []
                 if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: sWinStart, modifierFlags: [], timestamp: t0, windowNumber: sWin.windowNumber, context: nil, eventNumber: 300, clickCount: 1, pressure: 1) {
-                    sWin.sendEvent(down)
+                    evs.append(down)
                 }
                 for step in 1...5 {
                     let frac = CGFloat(step) / 5.0
                     let pt = NSPoint(x: sWinStart.x + (sWinEnd.x - sWinStart.x) * frac, y: sWinStart.y + (sWinEnd.y - sWinStart.y) * frac)
                     if let drag = NSEvent.mouseEvent(with: .leftMouseDragged, location: pt, modifierFlags: [], timestamp: t0 + Double(step) * 0.01, windowNumber: sWin.windowNumber, context: nil, eventNumber: 300, clickCount: 1, pressure: 1) {
-                        sWin.sendEvent(drag)
+                        evs.append(drag)
                     }
                 }
                 if let up = NSEvent.mouseEvent(with: .leftMouseUp, location: sWinEnd, modifierFlags: [], timestamp: t0 + 0.08, windowNumber: sWin.windowNumber, context: nil, eventNumber: 300, clickCount: 1, pressure: 1) {
-                    sWin.sendEvent(up)
+                    evs.append(up)
                 }
+                sendMouseEvents(evs, in: sWin)
                 pump(0.15)
             }
 
@@ -830,6 +962,111 @@ enum SelfTest {
         let tabsAfter = window.tabGroup?.windows.count ?? 0
         check(tabsAfter == tabsBefore + 1 && tabsAfter >= 2, "opening 2nd PDF adds a tab in the same window (\(tabsBefore) -> \(tabsAfter))")
         check(window.tabGroup?.isTabBarVisible == true, "tab bar is visible")
+
+        // 11. Page Overview Grid & Multi-Page Extraction Live UI check
+        let overviewSourceURL = outURL.appendingPathComponent("overview_6page.pdf")
+        let uiExtractedURL = outURL.appendingPathComponent("ui_extracted.pdf")
+        var oBox = CGRect(x: 0, y: 0, width: 612, height: 792)
+        if let oCtx = CGContext(overviewSourceURL as CFURL, mediaBox: &oBox, nil) {
+            let titleFont = CTFontCreateWithName("Helvetica-Bold" as CFString, 32, nil)
+            let bodyFont = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+            for idx in 1...6 {
+                oCtx.beginPDFPage(nil)
+                oCtx.setFillColor(NSColor(calibratedHue: CGFloat(idx - 1) / 6.0, saturation: 0.12, brightness: 0.98, alpha: 1).cgColor)
+                oCtx.fill(CGRect(x: 36, y: 36, width: 540, height: 720))
+                drawText("MacPDF Overview — Page \(idx)", at: CGPoint(x: 72, y: 690), font: titleFont, in: oCtx)
+                drawText("Sample content for zoom-out grid & multi-page PDF extraction.", at: CGPoint(x: 72, y: 640), font: bodyFont, in: oCtx)
+                oCtx.endPDFPage()
+            }
+            oCtx.closePDF()
+        }
+
+        var overviewDocObj: PDFDoc?
+        var overviewDone = false
+        NSDocumentController.shared.openDocument(withContentsOf: overviewSourceURL, display: true) { d, _, _ in
+            overviewDocObj = d as? PDFDoc
+            overviewDone = true
+        }
+        let ovDeadline = Date(timeIntervalSinceNow: 5.0)
+        while !overviewDone && Date() < ovDeadline {
+            pump(0.05)
+        }
+        pump(0.25)
+
+        if let oDoc = overviewDocObj,
+           let oPDF = oDoc.pdf,
+           let oWC = oDoc.windowControllers.first as? DocumentWindowController,
+           let oWin = oWC.window {
+            oWin.setContentSize(NSSize(width: 1100, height: 800))
+            oWin.makeKeyAndOrderFront(nil)
+            pump(0.2)
+
+            check(!oWC.isPageOverviewVisible, "Page Overview starts hidden")
+            oWC.togglePageOverviewAction(nil)
+            pump(0.7) // Allow async 2x Retina thumbnails to finish rendering
+            check(oWC.isPageOverviewVisible, "togglePageOverviewAction opens Page Overview grid")
+            check(ToolState.shared.tool == .select, "Page Overview enters Mouse mode cleanly")
+
+            let ov = oWC.overviewViewForTest
+            ov.setGridCardWidthForTest(120)
+            check(abs(ov.gridCardWidth - 120) < 0.5, "Page Overview card zoom adjusts to 120")
+            ov.setGridCardWidthForTest(170)
+            pump(0.45)
+            check(abs(ov.gridCardWidth - 170) < 0.5, "Page Overview card zoom adjusts to 170")
+
+            ov.toggleSelectPageForTest(0)
+            ov.toggleSelectPageForTest(2, shift: true)
+            check(ov.selectedPageIndices == [0, 1, 2], "Shift-range selects pages 1..3 (\(ov.selectedPageIndices))")
+            ov.toggleSelectPageForTest(1) // deselect page 2
+            ov.toggleSelectPageForTest(4) // select page 5
+            check(ov.selectedPageIndices == [0, 2, 4], "Click toggle updates selection to [0, 2, 4] (\(ov.selectedPageIndices))")
+            pump(0.25)
+
+            let overviewShotURL = outURL.appendingPathComponent("page_overview_live.png")
+            let ovCap = Process()
+            ovCap.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            ovCap.arguments = ["-l", "\(oWin.windowNumber)", overviewShotURL.path]
+            try? ovCap.run()
+            ovCap.waitUntilExit()
+            if let ovContent = oWin.contentView {
+                let ovBounds = ovContent.bounds
+                if let rep = ovContent.bitmapImageRepForCachingDisplay(in: ovBounds) {
+                    ovContent.cacheDisplay(in: ovBounds, to: rep)
+                    if let png = rep.representation(using: .png, properties: [:]) {
+                        let capURL = outURL.appendingPathComponent("page_overview_capture.png")
+                        try? png.write(to: capURL)
+                        check(FileManager.default.fileExists(atPath: capURL.path), "wrote page_overview_capture.png")
+                    }
+                }
+            }
+            check(FileManager.default.fileExists(atPath: overviewShotURL.path), "wrote page_overview_live.png")
+
+            if let extracted = PDFPageExtractor.extract(pages: ov.selectedPageIndices, from: oPDF) {
+                check(extracted.pageCount == 3, "UI extraction produced 3-page PDF")
+                let wroteUIExt = extracted.write(to: uiExtractedURL)
+                check(wroteUIExt, "wrote ui_extracted.pdf")
+                let oTabsBefore = oWin.tabGroup?.windows.count ?? 0
+                var extOpenDone = false
+                NSDocumentController.shared.openDocument(withContentsOf: uiExtractedURL, display: true) { _, _, _ in
+                    extOpenDone = true
+                }
+                let extDeadline = Date(timeIntervalSinceNow: 4.0)
+                while !extOpenDone && Date() < extDeadline {
+                    pump(0.05)
+                }
+                pump(0.25)
+                let oTabsAfter = oWin.tabGroup?.windows.count ?? 0
+                check(oTabsAfter == oTabsBefore + 1, "extracted PDF opens in a new tab (\(oTabsBefore) -> \(oTabsAfter))")
+            } else {
+                check(false, "PDFPageExtractor extracted from live UI selection")
+            }
+
+            oWC.togglePageOverviewAction(nil)
+            pump(0.15)
+            check(!oWC.isPageOverviewVisible, "togglePageOverviewAction closes Page Overview back to reader")
+        } else {
+            check(false, "open overview_6page.pdf for UI test")
+        }
 
         return passed ? 0 : 1
     }
