@@ -986,6 +986,13 @@ final class AnnotatingPDFView: PDFView {
         }
     }
 
+    private func effectiveScale(forPageRect pageRect: CGRect, viewRect: CGRect, on page: PDFPage) -> CGFloat {
+        let normRot = ((page.rotation % 360) + 360) % 360
+        let isQuarterTurn = (normRot == 90 || normRot == 270)
+        let mappedWidth = isQuarterTurn ? viewRect.height : viewRect.width
+        return (pageRect.width > 0 && mappedWidth > 0) ? (mappedWidth / pageRect.width) : scaleFactor
+    }
+
     private func layoutInlineEditor() {
         guard let session = inlineEdit else { return }
         let editor = session.editor
@@ -996,7 +1003,7 @@ final class AnnotatingPDFView: PDFView {
             topLeft: session.topLeft
         )
         let vr = overlay.convert(convert(pageRect, from: session.page), from: self)
-        let effectiveScale = (pageRect.width > 0) ? (vr.width / pageRect.width) : scaleFactor
+        let effectiveScale = effectiveScale(forPageRect: pageRect, viewRect: vr, on: session.page)
         let scaledFont = AnnotationFactory.freeTextFont(size: max(6.0, session.fontSize * effectiveScale))
 
         let para = NSMutableParagraphStyle()
@@ -2185,7 +2192,7 @@ final class AnnotatingPDFView: PDFView {
         if t == "FreeText" {
             let text = ann.contents ?? ""
             guard !text.isEmpty, let cg = NSGraphicsContext.current?.cgContext else { return }
-            let effectiveScale = (b.width > 0) ? (vr.width / b.width) : scaleFactor
+            let effectiveScale = effectiveScale(forPageRect: b, viewRect: vr, on: page)
             AnnotationFactory.drawFreeTextContent(
                 text: text,
                 in: vr,
