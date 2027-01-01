@@ -4,36 +4,71 @@ import PDFKit
 enum PDFPageExtractor {
     /// Extracts the 0-based `indices` from `source` into a brand-new `PDFDocument`
     /// without mutating or reparenting pages in `source`.
+    ///
+    /// Uses an O(selected pages) `PDFPage.copy()` fast path first (preserving annotations,
+    /// custom annotation subclasses, and password-unlocked PDFs without re-serializing the
+    /// whole document). Falls back lazily to a single whole-document snapshot only if a page
+    /// fails to copy cleanly or drops/alters annotations.
     static func extract(pages indices: [Int], from source: PDFDocument) -> PDFDocument? {
         guard !source.isLocked else { return nil }
-        PDFSavePipeline.prepareAnnotationsForSave(in: source)
         let valid = Array(Set(indices))
             .filter { $0 >= 0 && $0 < source.pageCount }
             .sorted()
         guard !valid.isEmpty else { return nil }
 
-        let snapshot: PDFDocument? = {
-            guard let data = source.dataRepresentation(),
-                  let doc = PDFDocument(data: data),
-                  !doc.isLocked else {
-                return nil
-            }
-            doc.delegate = PDFDocAnnotationDelegate.shared
-            return doc
-        }()
-
         let out = PDFDocument()
         out.delegate = PDFDocAnnotationDelegate.shared
 
+        var snapshot: PDFDocument?
+        var didAttemptSnapshot = false
+
+        func lazySnapshot() -> PDFDocument? {
+            if !didAttemptSnapshot {
+                didAttemptSnapshot = true
+                if let data = source.dataRepresentation(),
+                   let doc = PDFDocument(data: data),
+                   !doc.isLocked {
+                    doc.delegate = PDFDocAnnotationDelegate.shared
+                    snapshot = doc
+                }
+            }
+            return snapshot
+        }
+
         for pageIndex in valid {
-            if let snapshot, let page = snapshot.page(at: pageIndex) {
-                out.insert(page, at: out.pageCount)
-            } else if let copied = source.page(at: pageIndex)?.copy() as? PDFPage {
+            guard let sourcePage = source.page(at: pageIndex) else { continue }
+
+            let copied = sourcePage.copy() as? PDFPage
+            if let copied, annotationsPreserved(from: sourcePage, to: copied) {
+                out.insert(copied, at: out.pageCount)
+                continue
+            }
+
+            if let snapPage = lazySnapshot()?.page(at: pageIndex) {
+                out.insert(snapPage, at: out.pageCount)
+            } else if let copied {
                 // Handles password-unlocked source PDFs whose dataRepresentation stays encrypted
                 out.insert(copied, at: out.pageCount)
             }
         }
-        return out.pageCount > 0 ? out : nil
+
+        guard out.pageCount > 0 else { return nil }
+        // Prepare annotations ONLY on the extracted subset, never scanning all pages of `source`.
+        PDFSavePipeline.prepareAnnotationsForSave(in: out)
+        return out
+    }
+
+    private static func annotationsPreserved(from source: PDFPage, to copied: PDFPage) -> Bool {
+        let srcAnns = source.annotations
+        let dstAnns = copied.annotations
+        guard srcAnns.count == dstAnns.count else { return false }
+        for i in 0..<srcAnns.count {
+            let s = srcAnns[i]
+            let d = dstAnns[i]
+            if s.type != d.type { return false }
+            if MacPDFAnnotationTag.tag(s) != MacPDFAnnotationTag.tag(d) { return false }
+        }
+        return true
     }
 
     /// Writes a PDFDocument to disk using reversible dual-layer vector baking so edits are

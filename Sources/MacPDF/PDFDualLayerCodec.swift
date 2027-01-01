@@ -570,7 +570,7 @@ enum PDFDualLayerCodec {
             }
 
         case "FreeText":
-            ann = PDFAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
+            ann = CrispFreeTextAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
             ann.contents = s.contents ?? ""
             ann.font = AnnotationFactory.freeTextFont(size: CGFloat(s.fontSize ?? 16.0))
             ann.fontColor = s.fontColor.flatMap(arrayToColor) ?? .black
@@ -774,7 +774,7 @@ enum PDFDualLayerCodec {
         if lw > 0 {
             let strokeColor = ann.color.usingColorSpace(.sRGB) ?? ann.color
             ctx.setBlendMode(isHighlightFill ? .multiply : .normal)
-            ctx.setStrokeColor(strokeColor.withAlphaComponent(isHighlightFill ? 0.95 : 1.0).cgColor)
+            ctx.setStrokeColor(strokeColor.withAlphaComponent(isHighlightFill ? 0.78 : 1.0).cgColor)
             ctx.setLineWidth(lw)
             if isCircle {
                 ctx.strokeEllipse(in: r)
@@ -871,35 +871,16 @@ enum PDFDualLayerCodec {
 
     private static func drawFreeText(_ ann: PDFAnnotation, in ctx: CGContext) {
         let text = ann.contents ?? ""
-        guard !text.isEmpty else { return }
-        let b = ann.bounds
-        guard b.width > 1 && b.height > 1 else { return }
-
-        ctx.saveGState()
-        ctx.setBlendMode(.normal)
-        // Flip local coordinate system so (0, 0) is top-left of annotation bounds with +Y going down
-        ctx.translateBy(x: b.minX, y: b.maxY)
-        ctx.scaleBy(x: 1, y: -1)
-
-        let nsGC = NSGraphicsContext(cgContext: ctx, flipped: true)
-        let prev = NSGraphicsContext.current
-        NSGraphicsContext.current = nsGC
-
-        let font = AnnotationFactory.freeTextFont(size: ann.font?.pointSize ?? 16.0)
-        let fc = (ann.fontColor ?? .black).usingColorSpace(.sRGB) ?? .black
-        let para = NSMutableParagraphStyle()
-        para.alignment = ann.alignment
-        para.lineBreakMode = .byWordWrapping
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: fc,
-            .paragraphStyle: para
-        ]
-        let drawRect = CGRect(x: 4, y: 2, width: max(1, b.width - 8), height: max(1, b.height - 4))
-        (text as NSString).draw(with: drawRect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
-
-        NSGraphicsContext.current = prev
-        ctx.restoreGState()
+        guard !text.isEmpty, ann.bounds.width > 1, ann.bounds.height > 1 else { return }
+        AnnotationFactory.drawFreeTextContent(
+            text: text,
+            in: ann.bounds,
+            fontSize: ann.font?.pointSize ?? 16.0,
+            color: ann.fontColor ?? .black,
+            alignment: ann.alignment,
+            scale: 1.0,
+            context: ctx
+        )
     }
 
     // MARK: - Classic XRef PDF Representation

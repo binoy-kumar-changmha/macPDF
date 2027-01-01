@@ -40,7 +40,7 @@ enum PDFSavePipeline {
                 } else if type == "Highlight" {
                     let base = annotation.color.usingColorSpace(.sRGB) ?? annotation.color
                     let op = AnnotationFactory.highlightOpacity(for: base)
-                    // Preserve explicit alpha if already calibrated below 0.99; otherwise apply vivid opacity
+                    // Preserve explicit alpha if already calibrated below 0.99; otherwise apply medium opacity
                     let targetAlpha = (base.alphaComponent < 0.99) ? base.alphaComponent : op
                     annotation.color = base.withAlphaComponent(targetAlpha)
                 } else if type == "Square" || type == "Circle", MacPDFAnnotationTag.isMultiplyHighlight(annotation) {

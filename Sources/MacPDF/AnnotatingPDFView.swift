@@ -2,6 +2,13 @@ import AppKit
 import PDFKit
 
 final class AnnotatingPDFView: PDFView {
+    private static let selectionAccent = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.94, green: 0.39, blue: 0.24, alpha: 1.0)
+            : NSColor(srgbRed: 0.85, green: 0.31, blue: 0.16, alpha: 1.0)
+    }
+
     private final class InlineTextEditor: NSTextView {
         var onCommit: (() -> Void)?
         var onCancel: (() -> Void)?
@@ -13,7 +20,7 @@ final class AnnotatingPDFView: PDFView {
             let dash: [CGFloat] = [4, 3]
             path.setLineDash(dash, count: 2, phase: 0)
             path.lineWidth = 1.0
-            NSColor.controlAccentColor.withAlphaComponent(0.85).setStroke()
+            AnnotatingPDFView.selectionAccent.withAlphaComponent(0.85).setStroke()
             path.stroke()
             super.draw(dirtyRect)
         }
@@ -47,6 +54,7 @@ final class AnnotatingPDFView: PDFView {
         let existing: PDFAnnotation?
         var fontSize: CGFloat
         var color: NSColor
+        let alignment: NSTextAlignment
     }
 
     enum ResizeHandle: CaseIterable {
@@ -804,7 +812,7 @@ final class AnnotatingPDFView: PDFView {
             let op = AnnotationFactory.shapeHighlightOpacity(for: color)
             let prefix = (kind == .circle) ? MacPDFAnnotationTag.highlightCirclePrefix : MacPDFAnnotationTag.highlightBoxPrefix
             return ShapeStyle(
-                color: color.withAlphaComponent(0.95),
+                color: color.withAlphaComponent(0.78),
                 interiorColor: color.withAlphaComponent(op),
                 lineWidth: max(0, lw),
                 tag: "\(prefix)\(UUID().uuidString)",
@@ -930,6 +938,7 @@ final class AnnotatingPDFView: PDFView {
 
         let fontSize = existing?.font?.pointSize ?? state.size(for: .text)
         let color = existing?.fontColor ?? state.color(for: .text)
+        let alignment = existing?.alignment ?? .left
         let initial = existing?.contents ?? ""
 
         if let existing = existing {
@@ -943,11 +952,11 @@ final class AnnotatingPDFView: PDFView {
         editor.isRichText = false
         editor.allowsUndo = true
         editor.isFieldEditor = false
-        editor.isVerticallyResizable = true
+        editor.isVerticallyResizable = false
         editor.isHorizontallyResizable = false
-        editor.textContainerInset = NSSize(width: 4, height: 3)
-        editor.textContainer?.lineFragmentPadding = 2
-        editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainer?.widthTracksTextView = false
+        editor.textContainer?.heightTracksTextView = false
         editor.string = initial
 
         editor.onCommit = { [weak self] in
@@ -967,7 +976,8 @@ final class AnnotatingPDFView: PDFView {
             topLeft: topLeft,
             existing: existing,
             fontSize: fontSize,
-            color: color
+            color: color,
+            alignment: alignment
         )
         layoutInlineEditor()
         window?.makeFirstResponder(editor)
@@ -976,34 +986,53 @@ final class AnnotatingPDFView: PDFView {
         }
     }
 
+    private func effectiveScale(forPageRect pageRect: CGRect, viewRect: CGRect, on page: PDFPage) -> CGFloat {
+        let normRot = ((page.rotation % 360) + 360) % 360
+        let isQuarterTurn = (normRot == 90 || normRot == 270)
+        let mappedWidth = isQuarterTurn ? viewRect.height : viewRect.width
+        return (pageRect.width > 0 && mappedWidth > 0) ? (mappedWidth / pageRect.width) : scaleFactor
+    }
+
     private func layoutInlineEditor() {
         guard let session = inlineEdit else { return }
         let editor = session.editor
-        let scaledFont = NSFont.systemFont(ofSize: max(6.0, session.fontSize * scaleFactor))
+        let sampleText = editor.string.isEmpty ? " " : editor.string
+        let pageRect = AnnotationFactory.measureFreeTextBounds(
+            text: sampleText,
+            fontSize: session.fontSize,
+            topLeft: session.topLeft
+        )
+        let vr = overlay.convert(convert(pageRect, from: session.page), from: self)
+        let effectiveScale = effectiveScale(forPageRect: pageRect, viewRect: vr, on: session.page)
+        let scaledFont = AnnotationFactory.freeTextFont(size: max(6.0, session.fontSize * effectiveScale))
+
+        let para = NSMutableParagraphStyle()
+        para.alignment = session.alignment
+        para.lineBreakMode = .byWordWrapping
+
         editor.font = scaledFont
         editor.textColor = session.color
         editor.insertionPointColor = session.color
+        editor.alignment = session.alignment
+        editor.defaultParagraphStyle = para
+        editor.typingAttributes = [
+            .font: scaledFont,
+            .foregroundColor: session.color,
+            .paragraphStyle: para
+        ]
+        if let storage = editor.textStorage, storage.length > 0 {
+            storage.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: storage.length))
+        }
 
-        let maxWidth = max(140.0, 400.0 * scaleFactor)
-        let minWidth = max(100.0, 72.0 * scaleFactor)
-        let sampleText = editor.string.isEmpty ? " " : editor.string
-        let measured = NSAttributedString(string: sampleText, attributes: [.font: scaledFont]).boundingRect(
-            with: NSSize(width: maxWidth - 16.0, height: 10000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        let insetX = AnnotationFactory.freeTextInsetX * effectiveScale
+        let insetY = AnnotationFactory.freeTextInsetY * effectiveScale
+        editor.textContainerInset = NSSize(width: insetX, height: insetY)
+        editor.textContainer?.lineFragmentPadding = 0
+        editor.textContainer?.containerSize = NSSize(
+            width: max(1.0, vr.width - insetX * 2.0),
+            height: CGFloat.greatestFiniteMagnitude
         )
-
-        let boxWidth = min(maxWidth, max(minWidth, ceil(measured.width) + 24.0))
-        let boxHeight = max(scaledFont.pointSize + 14.0, ceil(measured.height) + 12.0)
-
-        let viewPt = convert(session.topLeft, from: session.page)
-        let overlayTopLeft = overlay.convert(viewPt, from: self)
-        editor.frame = NSRect(
-            x: overlayTopLeft.x,
-            y: overlayTopLeft.y - boxHeight,
-            width: boxWidth,
-            height: boxHeight
-        )
-        editor.textContainer?.containerSize = NSSize(width: max(20, boxWidth - 8), height: CGFloat.greatestFiniteMagnitude)
+        editor.frame = vr
         editor.needsDisplay = true
     }
 
@@ -2162,15 +2191,17 @@ final class AnnotatingPDFView: PDFView {
 
         if t == "FreeText" {
             let text = ann.contents ?? ""
-            guard !text.isEmpty else { return }
-            let fontSize = (ann.font?.pointSize ?? 16.0) * scaleFactor
-            let drawFont = AnnotationFactory.freeTextFont(size: fontSize)
-            let textColor = (ann.fontColor ?? .black).usingColorSpace(.sRGB) ?? .black
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: drawFont,
-                .foregroundColor: textColor
-            ]
-            (text as NSString).draw(with: vr.insetBy(dx: 4 * scaleFactor, dy: 2 * scaleFactor), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs)
+            guard !text.isEmpty, let cg = NSGraphicsContext.current?.cgContext else { return }
+            let effectiveScale = effectiveScale(forPageRect: b, viewRect: vr, on: page)
+            AnnotationFactory.drawFreeTextContent(
+                text: text,
+                in: vr,
+                fontSize: ann.font?.pointSize ?? 16.0,
+                color: ann.fontColor ?? .black,
+                alignment: ann.alignment,
+                scale: effectiveScale,
+                context: cg
+            )
         } else if t == "Square" || t == "Circle" {
             let isCircle = (t == "Circle")
             let isHL = MacPDFAnnotationTag.isMultiplyHighlight(ann)
@@ -2191,7 +2222,7 @@ final class AnnotatingPDFView: PDFView {
             }
             if lw > 0 {
                 let sc = ann.color.usingColorSpace(.sRGB) ?? ann.color
-                sc.withAlphaComponent(isHL ? 0.95 : 1.0).setStroke()
+                sc.withAlphaComponent(isHL ? 0.78 : 1.0).setStroke()
                 path.lineWidth = lw
                 path.stroke()
             }
@@ -2343,7 +2374,7 @@ final class AnnotatingPDFView: PDFView {
             }
             let effectiveLW = hl ? lw : max(1.0 * scaleFactor, lw)
             if effectiveLW > 0 {
-                baseColor.withAlphaComponent(hl ? 0.95 : 1.0).setStroke()
+                baseColor.withAlphaComponent(hl ? 0.78 : 1.0).setStroke()
                 shapePath.lineWidth = effectiveLW
                 shapePath.stroke()
             }
@@ -2399,12 +2430,12 @@ final class AnnotatingPDFView: PDFView {
                 height: abs(current.y - start.y)
             )
             let vr = view.convert(convert(pageRect, from: pg), from: self)
-            NSColor.controlAccentColor.withAlphaComponent(0.12).setFill()
+            AnnotatingPDFView.selectionAccent.withAlphaComponent(0.12).setFill()
             NSBezierPath(rect: vr).fill()
             let border = NSBezierPath(rect: vr)
             border.setLineDash([4, 3], count: 2, phase: 0)
             border.lineWidth = 1.25
-            NSColor.controlAccentColor.withAlphaComponent(0.9).setStroke()
+            AnnotatingPDFView.selectionAccent.withAlphaComponent(0.9).setStroke()
             border.stroke()
         }
 
@@ -2431,7 +2462,7 @@ final class AnnotatingPDFView: PDFView {
                 let dash: [CGFloat] = [4, 3]
                 dashPath.setLineDash(dash, count: 2, phase: 0)
                 dashPath.lineWidth = 1.15
-                NSColor.controlAccentColor.withAlphaComponent(selectedItems.count > 1 ? 0.8 : 1.0).setStroke()
+                AnnotatingPDFView.selectionAccent.withAlphaComponent(selectedItems.count > 1 ? 0.8 : 1.0).setStroke()
                 dashPath.stroke()
 
                 if selectedItems.count == 1 && MacPDFAnnotationTag.isResizableBoxOrCircle(item.annotation) {
@@ -2441,7 +2472,7 @@ final class AnnotatingPDFView: PDFView {
                         let circle = NSBezierPath(ovalIn: handleRect)
                         NSColor.white.setFill()
                         circle.fill()
-                        NSColor.controlAccentColor.setStroke()
+                        AnnotatingPDFView.selectionAccent.setStroke()
                         circle.lineWidth = 1.5
                         circle.stroke()
                     }
@@ -2456,7 +2487,7 @@ final class AnnotatingPDFView: PDFView {
                 let vr = view.convert(convert(shifted, from: firstPage), from: self)
                 let outer = NSBezierPath(roundedRect: vr, xRadius: 4, yRadius: 4)
                 outer.lineWidth = 1.25
-                NSColor.controlAccentColor.withAlphaComponent(0.7).setStroke()
+                AnnotatingPDFView.selectionAccent.withAlphaComponent(0.7).setStroke()
                 outer.stroke()
             }
         }
