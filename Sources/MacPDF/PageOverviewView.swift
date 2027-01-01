@@ -1,12 +1,64 @@
 import AppKit
 import PDFKit
 
+private enum OverviewTheme {
+    static let accent = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0xF0 / 255.0, green: 0x64 / 255.0, blue: 0x3C / 255.0, alpha: 1.0) // #F0643C
+            : NSColor(srgbRed: 0xD9 / 255.0, green: 0x4E / 255.0, blue: 0x2A / 255.0, alpha: 1.0) // #D94E2A
+    }
+
+    static let backdrop = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0x1D / 255.0, green: 0x1A / 255.0, blue: 0x18 / 255.0, alpha: 1.0)
+            : NSColor(srgbRed: 0xF6 / 255.0, green: 0xF2 / 255.0, blue: 0xEC / 255.0, alpha: 1.0)
+    }
+
+    static let headerTint = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0x27 / 255.0, green: 0x22 / 255.0, blue: 0x1F / 255.0, alpha: 0.62)
+            : NSColor(srgbRed: 0xFC / 255.0, green: 0xF9 / 255.0, blue: 0xF4 / 255.0, alpha: 0.72)
+    }
+
+    static let divider = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 1.0, green: 0.94, blue: 0.88, alpha: 0.12)
+            : NSColor(srgbRed: 0.25, green: 0.16, blue: 0.10, alpha: 0.11)
+    }
+
+    static let paperBorder = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(white: 1.0, alpha: 0.14)
+            : NSColor(srgbRed: 0.25, green: 0.16, blue: 0.10, alpha: 0.14)
+    }
+
+    static let hoverBorder = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0xF0 / 255.0, green: 0x64 / 255.0, blue: 0x3C / 255.0, alpha: 0.55)
+            : NSColor(srgbRed: 0xD9 / 255.0, green: 0x4E / 255.0, blue: 0x2A / 255.0, alpha: 0.50)
+    }
+
+    static let unselectedLabel = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor(srgbRed: 0.92, green: 0.88, blue: 0.84, alpha: 0.70)
+            : NSColor(srgbRed: 0.24, green: 0.19, blue: 0.16, alpha: 0.72)
+    }
+}
+
 final class PageOverviewView: NSView, NSMenuItemValidation {
     var onExtract: (([Int]) -> Void)?
     var onOpenPage: ((Int) -> Void)?
     var onClose: (() -> Void)?
 
     private let headerBar = NSVisualEffectView()
+    private let headerTintView = NSView()
     private let summaryLabel = NSTextField(labelWithString: "")
     private let hintLabel = NSTextField(labelWithString: "Click to select • Shift-click range • Drag marquee • Double-click to open")
     private let selectAllButton = NSButton(title: "Select All", target: nil, action: nil)
@@ -16,7 +68,7 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
     private let zoomInIcon = NSButton()
     private let extractButton = NSButton(title: "Extract Pages…", target: nil, action: nil)
     private let doneButton = NSButton(title: "Done", target: nil, action: nil)
-    private let headerDivider = NSBox()
+    private let headerDivider = NSView()
 
     private let scrollView = NSScrollView()
     private let gridView = PageGridView()
@@ -46,13 +98,17 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
     private func setupUI() {
         wantsLayer = true
 
-        headerBar.material = .titlebar
+        headerBar.material = .headerView
         headerBar.blendingMode = .withinWindow
         headerBar.state = .followsWindowActiveState
         headerBar.translatesAutoresizingMaskIntoConstraints = false
         addSubview(headerBar)
 
-        headerDivider.boxType = .separator
+        headerTintView.wantsLayer = true
+        headerTintView.translatesAutoresizingMaskIntoConstraints = false
+        headerBar.addSubview(headerTintView)
+
+        headerDivider.wantsLayer = true
         headerDivider.translatesAutoresizingMaskIntoConstraints = false
         addSubview(headerDivider)
 
@@ -78,12 +134,14 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
         zoomOutIcon.bezelStyle = .texturedRounded
         zoomOutIcon.controlSize = .small
         zoomOutIcon.isBordered = false
+        zoomOutIcon.contentTintColor = .secondaryLabelColor
         zoomOutIcon.image = NSImage(systemSymbolName: "minus.magnifyingglass", accessibilityDescription: "Smaller Thumbnails")
         zoomOutIcon.target = self
         zoomOutIcon.action = #selector(zoomOutTapped)
 
         zoomSlider.controlSize = .small
         zoomSlider.isContinuous = true
+        zoomSlider.trackFillColor = OverviewTheme.accent
         zoomSlider.target = self
         zoomSlider.action = #selector(zoomSliderChanged(_:))
         zoomSlider.toolTip = "Thumbnail Zoom (Pinch or ⌘-Scroll)"
@@ -92,6 +150,7 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
         zoomInIcon.bezelStyle = .texturedRounded
         zoomInIcon.controlSize = .small
         zoomInIcon.isBordered = false
+        zoomInIcon.contentTintColor = .secondaryLabelColor
         zoomInIcon.image = NSImage(systemSymbolName: "plus.magnifyingglass", accessibilityDescription: "Larger Thumbnails")
         zoomInIcon.target = self
         zoomInIcon.action = #selector(zoomInTapped)
@@ -136,7 +195,7 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.drawsBackground = true
-        scrollView.backgroundColor = NSColor.underPageBackgroundColor
+        scrollView.backgroundColor = OverviewTheme.backdrop
         scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = gridView
         addSubview(scrollView)
@@ -166,10 +225,15 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
             headerBar.topAnchor.constraint(equalTo: topAnchor),
             headerBar.leadingAnchor.constraint(equalTo: leadingAnchor),
             headerBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            headerBar.heightAnchor.constraint(equalToConstant: 44),
+            headerBar.heightAnchor.constraint(equalToConstant: 48),
 
-            mainStack.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 14),
-            mainStack.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -14),
+            headerTintView.topAnchor.constraint(equalTo: headerBar.topAnchor),
+            headerTintView.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor),
+            headerTintView.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor),
+            headerTintView.bottomAnchor.constraint(equalTo: headerBar.bottomAnchor),
+
+            mainStack.leadingAnchor.constraint(equalTo: headerBar.leadingAnchor, constant: 16),
+            mainStack.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -16),
             mainStack.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
 
             headerDivider.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
@@ -183,11 +247,27 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
             scrollView.bottomAnchor.constraint(equalTo: bottomAnchor)
         ])
 
+        updateAppearanceColors()
         updateControls()
     }
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearanceColors()
+        gridView.needsDisplay = true
+    }
+
+    private func updateAppearanceColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            headerTintView.layer?.backgroundColor = OverviewTheme.headerTint.cgColor
+            headerDivider.layer?.backgroundColor = OverviewTheme.divider.cgColor
+            scrollView.backgroundColor = OverviewTheme.backdrop
+            zoomSlider.trackFillColor = OverviewTheme.accent
+        }
     }
 
     func configure(document: PDFDocument?, preserveSelection: Bool = false) {
@@ -196,6 +276,11 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
         zoomSlider.doubleValue = Double(gridView.cardWidth)
         relayoutGrid()
         updateControls()
+    }
+
+    /// Clears cached thumbnails (call after page content/annotation mutations or rotations).
+    func invalidateThumbnails() {
+        gridView.invalidateThumbnails()
     }
 
     func focusGrid() {
@@ -242,7 +327,7 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
         if total == 0 {
             summaryLabel.stringValue = "No Document"
         } else if count == 0 {
-            summaryLabel.stringValue = "\(total) Pages"
+            summaryLabel.stringValue = total == 1 ? "1 Page" : "\(total) Pages"
         } else if count == 1, let first = gridView.selectedPages.first {
             summaryLabel.stringValue = "Page \(first + 1) selected"
         } else {
@@ -252,7 +337,7 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
         selectAllButton.isEnabled = total > 0 && count < total
         clearButton.isEnabled = count > 0
         extractButton.isEnabled = count > 0
-        extractButton.bezelColor = count > 0 ? .controlAccentColor : nil
+        extractButton.bezelColor = count > 0 ? OverviewTheme.accent : nil
         let newTitle = count > 0 ? "Extract \(count) \(count == 1 ? "Page" : "Pages")…" : "Extract Pages…"
         if newTitle != lastReportedTitle {
             lastReportedTitle = newTitle
@@ -355,6 +440,23 @@ private final class CachedThumbnail: NSObject {
     }
 }
 
+private struct BackgroundRenderJob {
+    let index: Int
+    let pageNumber: Int
+    let generation: Int
+    let pixelWidth: CGFloat
+    let isPreview: Bool
+    let effectiveSize: CGSize
+    let effectiveRotation: Int
+    let cgDocument: CGPDFDocument
+}
+
+private struct MainRenderJob {
+    let index: Int
+    let pixelWidth: CGFloat
+    let isPreview: Bool
+}
+
 private final class PageGridView: NSView, NSMenuItemValidation {
     var onSelectionChanged: (() -> Void)?
     var onOpenPage: ((Int) -> Void)?
@@ -366,24 +468,40 @@ private final class PageGridView: NSView, NSMenuItemValidation {
 
     private weak var document: PDFDocument?
     private var lastClickedIndex: Int?
+    private var hoveredIndex: Int?
+    private var trackingArea: NSTrackingArea?
 
     private var itemRects: [NSRect] = []
     private var lastLayoutWidth: CGFloat = 0
 
-    private let padding: CGFloat = 20
-    private let spacing: CGFloat = 16
-    private let labelHeight: CGFloat = 24
+    private let padding: CGFloat = 24
+    private let spacing: CGFloat = 18
+    private let labelHeight: CGFloat = 26
 
-    // Bounded main-thread Retina thumbnail cache (PDFKit-safe + memory-capped)
+    // Warm, bounded thumbnail cache (cleared only when document changes or invalidated)
     private var renderGeneration: Int = 0
     private let thumbnailCache: NSCache<NSNumber, CachedThumbnail> = {
         let cache = NSCache<NSNumber, CachedThumbnail>()
-        cache.countLimit = 80
+        cache.countLimit = 240
         return cache
     }()
-    private var pendingThumbnailIndices: [Int] = []
-    private var pendingThumbnailSet: Set<Int> = []
-    private var isThumbnailPumpScheduled = false
+
+    // Bounded concurrent background rendering for annotation-free pages (CGPDFDocument)
+    private let renderQueue = DispatchQueue(
+        label: "com.macpdf.page-overview.thumbnails",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let maxConcurrentBGRenders = 4
+    private var activeBGRenderCount = 0
+    private var pendingBGRenders: [BackgroundRenderJob] = []
+    private var queuedBGKeys: Set<UInt64> = []
+    private var inFlightBGKeys: Set<UInt64> = []
+
+    // Main-thread queue for pages with live PDFAnnotations (PDFKit annotation drawing is main-thread only)
+    private var pendingMainRenders: [MainRenderJob] = []
+    private var queuedMainKeys: Set<UInt64> = []
+    private var isMainPumpScheduled = false
 
     // Drag marquee state
     private var dragOrigin: NSPoint?
@@ -395,6 +513,49 @@ private final class PageGridView: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
+    private static func jobKey(index: Int, isPreview: Bool) -> UInt64 {
+        (UInt64(max(0, index)) << 1) | (isPreview ? 1 : 0)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingArea {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        let newHover = itemRects.firstIndex { $0.contains(pt) }
+        if newHover != hoveredIndex {
+            let oldHover = hoveredIndex
+            hoveredIndex = newHover
+            if let oldHover, oldHover < itemRects.count {
+                setNeedsDisplay(itemRects[oldHover].insetBy(dx: -8, dy: -8))
+            }
+            if let newHover, newHover < itemRects.count {
+                setNeedsDisplay(itemRects[newHover].insetBy(dx: -8, dy: -8))
+            }
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if let oldHover = hoveredIndex {
+            hoveredIndex = nil
+            if oldHover < itemRects.count {
+                setNeedsDisplay(itemRects[oldHover].insetBy(dx: -8, dy: -8))
+            }
+        }
+    }
+
     func cancelMarqueeDrag() {
         guard dragOrigin != nil || marqueeRect != nil || dragMovedEnough || dragClickedIndex != nil else { return }
         dragOrigin = nil
@@ -405,13 +566,33 @@ private final class PageGridView: NSView, NSMenuItemValidation {
         needsDisplay = true
     }
 
-    func setDocument(_ doc: PDFDocument?, preserveSelection: Bool) {
+    private func resetRenderQueues() {
         renderGeneration += 1
-        pendingThumbnailIndices.removeAll()
-        pendingThumbnailSet.removeAll()
-        cancelMarqueeDrag()
+        pendingBGRenders.removeAll()
+        queuedBGKeys.removeAll()
+        inFlightBGKeys.removeAll()
+        pendingMainRenders.removeAll()
+        queuedMainKeys.removeAll()
+    }
+
+    func invalidateThumbnails() {
+        resetRenderQueues()
         thumbnailCache.removeAllObjects()
-        if !preserveSelection || doc !== document {
+        needsDisplay = true
+    }
+
+    func setDocument(_ doc: PDFDocument?, preserveSelection: Bool) {
+        let isSameDocument = (doc === document)
+        resetRenderQueues()
+        cancelMarqueeDrag()
+        hoveredIndex = nil
+
+        // Keep thumbnailCache warm when reopening Page Overview for the same PDFDocument.
+        if !isSameDocument {
+            thumbnailCache.removeAllObjects()
+        }
+
+        if !preserveSelection || !isSameDocument {
             selectedPages.removeAll()
             lastClickedIndex = nil
         } else {
@@ -452,7 +633,7 @@ private final class PageGridView: NSView, NSMenuItemValidation {
         let startX = max(padding, floor((availableWidth - gridUsedWidth) / 2))
 
         let thumbAreaHeight = round(cardWidth * 1.32)
-        let itemHeight = thumbAreaHeight + labelHeight + 8
+        let itemHeight = thumbAreaHeight + labelHeight + 10
 
         var rects: [NSRect] = []
         rects.reserveCapacity(doc.pageCount)
@@ -627,17 +808,21 @@ private final class PageGridView: NSView, NSMenuItemValidation {
         guard let doc = document else { return }
 
         let targetPixelWidth = round(cardWidth * 2.0)
+        let previewPixelWidth = max(96, round(cardWidth * 0.75))
+        let accent = OverviewTheme.accent
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
 
         for (index, itemRect) in itemRects.enumerated() {
             guard itemRect.intersects(dirtyRect) else { continue }
             guard let page = doc.page(at: index) else { continue }
 
             let isSelected = selectedPages.contains(index)
+            let isHovered = (hoveredIndex == index)
             let thumbAreaRect = NSRect(
-                x: itemRect.minX + 4,
-                y: itemRect.minY + 4,
-                width: itemRect.width - 8,
-                height: itemRect.height - labelHeight - 8
+                x: itemRect.minX + 5,
+                y: itemRect.minY + 5,
+                width: itemRect.width - 10,
+                height: itemRect.height - labelHeight - 10
             )
 
             // Fit page aspect ratio inside thumbAreaRect (respecting page rotation)
@@ -653,51 +838,98 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                 width: paperW,
                 height: paperH
             )
+            let paperPath = NSBezierPath(roundedRect: paperRect, xRadius: 5, yRadius: 5)
 
-            // Shadow + paper background
+            // Warm subtle drop shadow + Golden Gate glow when selected
             NSGraphicsContext.saveGraphicsState()
             let shadow = NSShadow()
-            shadow.shadowBlurRadius = isSelected ? 8 : 4
-            shadow.shadowOffset = NSSize(width: 0, height: -1.5)
-            shadow.shadowColor = NSColor.black.withAlphaComponent(isSelected ? 0.25 : 0.14)
+            if isSelected {
+                shadow.shadowBlurRadius = 12
+                shadow.shadowOffset = NSSize(width: 0, height: -2)
+                shadow.shadowColor = accent.withAlphaComponent(isDark ? 0.42 : 0.30)
+            } else if isHovered {
+                shadow.shadowBlurRadius = 10
+                shadow.shadowOffset = NSSize(width: 0, height: -2.5)
+                shadow.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.40 : 0.18)
+            } else {
+                shadow.shadowBlurRadius = 6
+                shadow.shadowOffset = NSSize(width: 0, height: -1.5)
+                shadow.shadowColor = NSColor.black.withAlphaComponent(isDark ? 0.34 : 0.11)
+            }
             shadow.set()
             NSColor.white.setFill()
-            NSBezierPath(roundedRect: paperRect, xRadius: 3, yRadius: 3).fill()
+            paperPath.fill()
             NSGraphicsContext.restoreGraphicsState()
 
-            // Rendered page thumbnail (bounded main-thread 2x Retina cache)
+            // Rendered page thumbnail (warm cache, parallel CGPDF background + main-thread annotation fallback)
             let key = NSNumber(value: index)
             let cached = thumbnailCache.object(forKey: key)
             if let img = cached?.image {
                 NSGraphicsContext.saveGraphicsState()
-                NSBezierPath(roundedRect: paperRect, xRadius: 3, yRadius: 3).addClip()
-                img.draw(in: paperRect, from: .zero, operation: .sourceOver, fraction: 1.0, respectFlipped: true, hints: nil)
+                paperPath.addClip()
+                img.draw(
+                    in: paperRect,
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: 1.0,
+                    respectFlipped: true,
+                    hints: nil
+                )
                 NSGraphicsContext.restoreGraphicsState()
+            } else {
+                // Crisp subtle placeholder sheen while preview renders (typically <5 ms)
+                NSColor(srgbRed: 0.985, green: 0.978, blue: 0.968, alpha: 1.0).setFill()
+                paperPath.fill()
             }
 
             let cachedW = cached?.pixelWidth ?? 0
+            if cached == nil {
+                enqueueThumbnailRender(
+                    index: index,
+                    page: page,
+                    document: doc,
+                    pixelWidth: previewPixelWidth,
+                    isPreview: true
+                )
+            }
             if cached == nil || cachedW < targetPixelWidth * 0.78 {
-                enqueueThumbnailRender(index: index)
+                enqueueThumbnailRender(
+                    index: index,
+                    page: page,
+                    document: doc,
+                    pixelWidth: targetPixelWidth,
+                    isPreview: false
+                )
             }
 
             // Border & selection overlay
             if isSelected {
-                NSColor.controlAccentColor.withAlphaComponent(0.10).setFill()
-                NSBezierPath(roundedRect: paperRect, xRadius: 3, yRadius: 3).fill()
+                accent.withAlphaComponent(isDark ? 0.13 : 0.08).setFill()
+                paperPath.fill()
 
-                let ring = NSBezierPath(roundedRect: paperRect.insetBy(dx: -1.5, dy: -1.5), xRadius: 5, yRadius: 5)
-                ring.lineWidth = 3.0
-                NSColor.controlAccentColor.setStroke()
+                let outerGlow = NSBezierPath(roundedRect: paperRect.insetBy(dx: -3, dy: -3), xRadius: 8, yRadius: 8)
+                outerGlow.lineWidth = 2.0
+                accent.withAlphaComponent(0.22).setStroke()
+                outerGlow.stroke()
+
+                let ring = NSBezierPath(roundedRect: paperRect.insetBy(dx: -1.5, dy: -1.5), xRadius: 6.5, yRadius: 6.5)
+                ring.lineWidth = 2.75
+                accent.setStroke()
                 ring.stroke()
+            } else if isHovered {
+                let border = NSBezierPath(roundedRect: paperRect.insetBy(dx: -0.5, dy: -0.5), xRadius: 5.5, yRadius: 5.5)
+                border.lineWidth = 1.5
+                OverviewTheme.hoverBorder.setStroke()
+                border.stroke()
             } else {
-                let border = NSBezierPath(roundedRect: paperRect, xRadius: 3, yRadius: 3)
+                let border = NSBezierPath(roundedRect: paperRect, xRadius: 5, yRadius: 5)
                 border.lineWidth = 0.75
-                NSColor.separatorColor.setStroke()
+                OverviewTheme.paperBorder.setStroke()
                 border.stroke()
             }
 
             // Corner checkmark badge
-            drawBadge(selected: isSelected, in: paperRect)
+            drawBadge(selected: isSelected, hovered: isHovered, in: paperRect, accent: accent)
 
             // Page number pill / label
             let labelRect = NSRect(
@@ -706,21 +938,21 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                 width: itemRect.width,
                 height: labelHeight - 2
             )
-            drawPageLabel("Page \(index + 1)", selected: isSelected, in: labelRect)
+            drawPageLabel("Page \(index + 1)", selected: isSelected, hovered: isHovered, in: labelRect, accent: accent)
         }
 
-        // Marquee rectangle overlay
+        // Golden Gate marquee rectangle overlay
         if let marquee = marqueeRect {
-            NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
-            NSBezierPath(rect: marquee).fill()
-            let stroke = NSBezierPath(rect: marquee)
-            stroke.lineWidth = 1.25
-            NSColor.controlAccentColor.setStroke()
-            stroke.stroke()
+            let marqueePath = NSBezierPath(roundedRect: marquee, xRadius: 3, yRadius: 3)
+            accent.withAlphaComponent(isDark ? 0.18 : 0.13).setFill()
+            marqueePath.fill()
+            marqueePath.lineWidth = 1.5
+            accent.setStroke()
+            marqueePath.stroke()
         }
     }
 
-    private func drawBadge(selected: Bool, in paperRect: NSRect) {
+    private func drawBadge(selected: Bool, hovered: Bool, in paperRect: NSRect, accent: NSColor) {
         let badgeSize: CGFloat = 20
         let badgeRect = NSRect(
             x: paperRect.maxX - badgeSize - 6,
@@ -732,7 +964,7 @@ private final class PageGridView: NSView, NSMenuItemValidation {
             NSColor.white.setFill()
             NSBezierPath(ovalIn: badgeRect.insetBy(dx: -1.5, dy: -1.5)).fill()
 
-            NSColor.controlAccentColor.setFill()
+            accent.setFill()
             NSBezierPath(ovalIn: badgeRect).fill()
 
             // Crisp checkmark stroke
@@ -745,19 +977,20 @@ private final class PageGridView: NSView, NSMenuItemValidation {
             check.line(to: NSPoint(x: badgeRect.maxX - 5.0, y: badgeRect.minY + 6.0))
             NSColor.white.setStroke()
             check.stroke()
-        } else if paperRect.width >= 90 {
-            NSColor.black.withAlphaComponent(0.22).setFill()
+        } else if hovered || paperRect.width >= 90 {
+            NSColor.black.withAlphaComponent(hovered ? 0.34 : 0.20).setFill()
             NSBezierPath(ovalIn: badgeRect).fill()
             let ring = NSBezierPath(ovalIn: badgeRect.insetBy(dx: 1, dy: 1))
             ring.lineWidth = 1.25
-            NSColor.white.withAlphaComponent(0.85).setStroke()
+            NSColor.white.withAlphaComponent(hovered ? 0.95 : 0.80).setStroke()
             ring.stroke()
         }
     }
 
-    private func drawPageLabel(_ text: String, selected: Bool, in rect: NSRect) {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: selected ? .semibold : .regular)
-        let textColor: NSColor = selected ? .white : .secondaryLabelColor
+    private func drawPageLabel(_ text: String, selected: Bool, hovered: Bool, in rect: NSRect, accent: NSColor) {
+        let weight: NSFont.Weight = selected ? .semibold : (hovered ? .medium : .regular)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: weight)
+        let textColor: NSColor = selected ? .white : (hovered ? .labelColor : OverviewTheme.unselectedLabel)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: textColor
@@ -773,7 +1006,7 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                 width: pillW,
                 height: pillH
             )
-            NSColor.controlAccentColor.setFill()
+            accent.setFill()
             NSBezierPath(roundedRect: pillRect, xRadius: pillH / 2, yRadius: pillH / 2).fill()
         }
         let drawPt = NSPoint(
@@ -792,75 +1025,264 @@ private final class PageGridView: NSView, NSMenuItemValidation {
         return bounds.size
     }
 
-    private func enqueueThumbnailRender(index: Int) {
-        guard !pendingThumbnailSet.contains(index) else { return }
-        pendingThumbnailSet.insert(index)
-        pendingThumbnailIndices.append(index)
-        scheduleThumbnailPump()
+    private func hasVisibleLiveAnnotations(_ page: PDFPage) -> Bool {
+        let anns = page.annotations
+        guard !anns.isEmpty else { return false }
+        for ann in anns {
+            let type = ann.type ?? ""
+            if type == "Popup" { continue }
+            if type == "Link" {
+                if (ann.border?.lineWidth ?? 0) > 0 { return true }
+                continue
+            }
+            return true
+        }
+        return false
     }
 
-    private func scheduleThumbnailPump() {
-        guard !isThumbnailPumpScheduled, !pendingThumbnailIndices.isEmpty else { return }
-        isThumbnailPumpScheduled = true
+    private func enqueueThumbnailRender(
+        index: Int,
+        page: PDFPage,
+        document: PDFDocument,
+        pixelWidth: CGFloat,
+        isPreview: Bool
+    ) {
+        let key = Self.jobKey(index: index, isPreview: isPreview)
+        let cachedW = thumbnailCache.object(forKey: NSNumber(value: index))?.pixelWidth ?? 0
+        guard cachedW < pixelWidth * (isPreview ? 0.90 : 0.78) else { return }
+
+        if !hasVisibleLiveAnnotations(page), let cgDoc = document.documentRef {
+            guard !queuedBGKeys.contains(key), !inFlightBGKeys.contains(key) else { return }
+            let effectiveSize = effectivePageSize(page)
+            let effectiveRotation = ((page.rotation % 360) + 360) % 360
+            let job = BackgroundRenderJob(
+                index: index,
+                pageNumber: index + 1,
+                generation: renderGeneration,
+                pixelWidth: pixelWidth,
+                isPreview: isPreview,
+                effectiveSize: effectiveSize,
+                effectiveRotation: effectiveRotation,
+                cgDocument: cgDoc
+            )
+            queuedBGKeys.insert(key)
+            pendingBGRenders.append(job)
+            pumpBGRenderQueue()
+        } else {
+            guard !queuedMainKeys.contains(key) else { return }
+            queuedMainKeys.insert(key)
+            pendingMainRenders.append(MainRenderJob(index: index, pixelWidth: pixelWidth, isPreview: isPreview))
+            scheduleMainThumbnailPump()
+        }
+    }
+
+    private func pumpBGRenderQueue() {
+        let visibleRect = enclosingScrollView?.documentVisibleRect ?? bounds
+        let keepRect = visibleRect.insetBy(dx: 0, dy: -420)
+
+        if pendingBGRenders.count > 48 {
+            pendingBGRenders = pendingBGRenders.filter { job in
+                let keep = job.index < itemRects.count && itemRects[job.index].intersects(keepRect)
+                if !keep {
+                    queuedBGKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview))
+                }
+                return keep
+            }
+        }
+
+        while activeBGRenderCount < maxConcurrentBGRenders && !pendingBGRenders.isEmpty {
+            // Priority: visible preview -> visible full -> offscreen preview -> offscreen full
+            let pickPos = pickNextBGIndex(visibleRect: visibleRect)
+            let job = pendingBGRenders.remove(at: pickPos)
+            let key = Self.jobKey(index: job.index, isPreview: job.isPreview)
+            queuedBGKeys.remove(key)
+
+            let cachedW = thumbnailCache.object(forKey: NSNumber(value: job.index))?.pixelWidth ?? 0
+            if cachedW >= job.pixelWidth * (job.isPreview ? 0.90 : 0.78) {
+                continue
+            }
+
+            activeBGRenderCount += 1
+            inFlightBGKeys.insert(key)
+            let gen = job.generation
+
+            renderQueue.async { [weak self] in
+                let rendered = Self.renderCGPageThumbnail(job: job)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.activeBGRenderCount = max(0, self.activeBGRenderCount - 1)
+                    if self.renderGeneration == gen {
+                        self.inFlightBGKeys.remove(key)
+                        if let rendered {
+                            let cacheKey = NSNumber(value: job.index)
+                            let existingW = self.thumbnailCache.object(forKey: cacheKey)?.pixelWidth ?? 0
+                            if existingW < job.pixelWidth {
+                                self.thumbnailCache.setObject(
+                                    CachedThumbnail(image: rendered, pixelWidth: job.pixelWidth),
+                                    forKey: cacheKey
+                                )
+                                if job.index < self.itemRects.count {
+                                    self.setNeedsDisplay(self.itemRects[job.index])
+                                } else {
+                                    self.needsDisplay = true
+                                }
+                            }
+                        }
+                    }
+                    self.pumpBGRenderQueue()
+                }
+            }
+        }
+    }
+
+    private func pickNextBGIndex(visibleRect: NSRect) -> Int {
+        var bestPos = 0
+        var bestScore = Int.max
+        for (pos, job) in pendingBGRenders.enumerated() {
+            let isVisible = job.index < itemRects.count && itemRects[job.index].intersects(visibleRect)
+            let score: Int
+            if isVisible && job.isPreview {
+                score = 0
+            } else if isVisible {
+                score = 1
+            } else if job.isPreview {
+                score = 2
+            } else {
+                score = 3
+            }
+            if score < bestScore {
+                bestScore = score
+                bestPos = pos
+                if score == 0 { break }
+            }
+        }
+        return bestPos
+    }
+
+    private static func renderCGPageThumbnail(job: BackgroundRenderJob) -> NSImage? {
+        guard let cgPage = job.cgDocument.page(at: job.pageNumber) else { return nil }
+        let aspect = min(5.0, max(0.2, job.effectiveSize.height / max(1, job.effectiveSize.width)))
+        let w = max(1, Int(round(job.pixelWidth)))
+        let h = max(1, Int(round(job.pixelWidth * aspect)))
+
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: nil,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+              ) else {
+            return nil
+        }
+
+        let targetRect = CGRect(x: 0, y: 0, width: w, height: h)
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(targetRect)
+        ctx.clip(to: targetRect)
+        ctx.interpolationQuality = job.isPreview ? .medium : .high
+
+        let cgRot = ((Int(cgPage.rotationAngle) % 360) + 360) % 360
+        let deltaRot = Int32(((job.effectiveRotation - cgRot) % 360 + 360) % 360)
+        let transform = cgPage.getDrawingTransform(
+            .cropBox,
+            rect: targetRect,
+            rotate: -deltaRot,
+            preserveAspectRatio: true
+        )
+        ctx.concatenate(transform)
+        ctx.drawPDFPage(cgPage)
+
+        guard let cgImage = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: w, height: h))
+    }
+
+    private func scheduleMainThumbnailPump() {
+        guard !isMainPumpScheduled, !pendingMainRenders.isEmpty else { return }
+        isMainPumpScheduled = true
         let scheduledGen = renderGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.isThumbnailPumpScheduled = false
+            self.isMainPumpScheduled = false
             guard self.renderGeneration == scheduledGen,
                   let doc = self.document,
-                  !self.pendingThumbnailIndices.isEmpty else {
-                self.pendingThumbnailIndices.removeAll()
-                self.pendingThumbnailSet.removeAll()
+                  !self.pendingMainRenders.isEmpty else {
+                self.pendingMainRenders.removeAll()
+                self.queuedMainKeys.removeAll()
                 return
             }
 
-            // Prioritize currently visible thumbnails and drop excessive offscreen queue entries
             let visibleRect = self.enclosingScrollView?.documentVisibleRect ?? self.bounds
-            if self.pendingThumbnailIndices.count > 24 {
-                let kept = self.pendingThumbnailIndices.filter { idx in
-                    idx < self.itemRects.count && self.itemRects[idx].intersects(visibleRect.insetBy(dx: 0, dy: -240))
-                }
-                if !kept.isEmpty {
-                    self.pendingThumbnailIndices = kept
-                    self.pendingThumbnailSet = Set(kept)
-                }
-            }
-
-            let batchSize = 2
-            var rendered = 0
-            while rendered < batchSize && !self.pendingThumbnailIndices.isEmpty {
-                let pickPos = self.pendingThumbnailIndices.firstIndex { idx in
-                    idx < self.itemRects.count && self.itemRects[idx].intersects(visibleRect)
-                } ?? 0
-                let index = self.pendingThumbnailIndices.remove(at: pickPos)
-                self.pendingThumbnailSet.remove(index)
-
-                if let page = doc.page(at: index) {
-                    let targetPixelWidth = round(self.cardWidth * 2.0)
-                    let key = NSNumber(value: index)
-                    let cachedW = self.thumbnailCache.object(forKey: key)?.pixelWidth ?? 0
-                    if cachedW < targetPixelWidth * 0.78 {
-                        let pageSize = self.effectivePageSize(page)
-                        let aspect = min(5.0, max(0.2, pageSize.height / max(1, pageSize.width)))
-                        let thumbSize = NSSize(width: targetPixelWidth, height: round(targetPixelWidth * aspect))
-                        let image = page.thumbnail(of: thumbSize, for: .cropBox)
-                        self.thumbnailCache.setObject(
-                            CachedThumbnail(image: image, pixelWidth: targetPixelWidth),
-                            forKey: key
-                        )
-                        if index < self.itemRects.count {
-                            self.setNeedsDisplay(self.itemRects[index])
-                        } else {
-                            self.needsDisplay = true
-                        }
-                        rendered += 1
+            if self.pendingMainRenders.count > 32 {
+                let keepRect = visibleRect.insetBy(dx: 0, dy: -320)
+                self.pendingMainRenders = self.pendingMainRenders.filter { job in
+                    let keep = job.index < self.itemRects.count && self.itemRects[job.index].intersects(keepRect)
+                    if !keep {
+                        self.queuedMainKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview))
                     }
+                    return keep
                 }
             }
 
-            if !self.pendingThumbnailIndices.isEmpty {
-                self.scheduleThumbnailPump()
+            let batchSize = 4
+            var rendered = 0
+            while rendered < batchSize && !self.pendingMainRenders.isEmpty {
+                let pickPos = self.pickNextMainIndex(visibleRect: visibleRect)
+                let job = self.pendingMainRenders.remove(at: pickPos)
+                self.queuedMainKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview))
+
+                guard let page = doc.page(at: job.index) else { continue }
+                let key = NSNumber(value: job.index)
+                let cachedW = self.thumbnailCache.object(forKey: key)?.pixelWidth ?? 0
+                if cachedW >= job.pixelWidth * (job.isPreview ? 0.90 : 0.78) {
+                    continue
+                }
+
+                let pageSize = self.effectivePageSize(page)
+                let aspect = min(5.0, max(0.2, pageSize.height / max(1, pageSize.width)))
+                let thumbSize = NSSize(width: job.pixelWidth, height: round(job.pixelWidth * aspect))
+                let image = page.thumbnail(of: thumbSize, for: .cropBox)
+                self.thumbnailCache.setObject(
+                    CachedThumbnail(image: image, pixelWidth: job.pixelWidth),
+                    forKey: key
+                )
+                if job.index < self.itemRects.count {
+                    self.setNeedsDisplay(self.itemRects[job.index])
+                } else {
+                    self.needsDisplay = true
+                }
+                rendered += 1
+            }
+
+            if !self.pendingMainRenders.isEmpty {
+                self.scheduleMainThumbnailPump()
             }
         }
+    }
+
+    private func pickNextMainIndex(visibleRect: NSRect) -> Int {
+        var bestPos = 0
+        var bestScore = Int.max
+        for (pos, job) in pendingMainRenders.enumerated() {
+            let isVisible = job.index < itemRects.count && itemRects[job.index].intersects(visibleRect)
+            let score: Int
+            if isVisible && job.isPreview {
+                score = 0
+            } else if isVisible {
+                score = 1
+            } else if job.isPreview {
+                score = 2
+            } else {
+                score = 3
+            }
+            if score < bestScore {
+                bestScore = score
+                bestPos = pos
+                if score == 0 { break }
+            }
+        }
+        return bestPos
     }
 }
