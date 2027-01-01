@@ -433,11 +433,19 @@ final class PageOverviewView: NSView, NSMenuItemValidation {
 private final class CachedThumbnail: NSObject {
     let image: NSImage
     let pixelWidth: CGFloat
+    let fingerprint: Int
 
-    init(image: NSImage, pixelWidth: CGFloat) {
+    init(image: NSImage, pixelWidth: CGFloat, fingerprint: Int) {
         self.image = image
         self.pixelWidth = pixelWidth
+        self.fingerprint = fingerprint
     }
+}
+
+private struct RenderJobKey: Hashable {
+    let index: Int
+    let isPreview: Bool
+    let fingerprint: Int
 }
 
 private struct BackgroundRenderJob {
@@ -446,6 +454,7 @@ private struct BackgroundRenderJob {
     let generation: Int
     let pixelWidth: CGFloat
     let isPreview: Bool
+    let fingerprint: Int
     let effectiveSize: CGSize
     let effectiveRotation: Int
     let cgDocument: CGPDFDocument
@@ -455,6 +464,7 @@ private struct MainRenderJob {
     let index: Int
     let pixelWidth: CGFloat
     let isPreview: Bool
+    let fingerprint: Int
 }
 
 private final class PageGridView: NSView, NSMenuItemValidation {
@@ -495,12 +505,12 @@ private final class PageGridView: NSView, NSMenuItemValidation {
     private let maxConcurrentBGRenders = 4
     private var activeBGRenderCount = 0
     private var pendingBGRenders: [BackgroundRenderJob] = []
-    private var queuedBGKeys: Set<UInt64> = []
-    private var inFlightBGKeys: Set<UInt64> = []
+    private var queuedBGKeys: Set<RenderJobKey> = []
+    private var inFlightBGKeys: Set<RenderJobKey> = []
 
     // Main-thread queue for pages with live PDFAnnotations (PDFKit annotation drawing is main-thread only)
     private var pendingMainRenders: [MainRenderJob] = []
-    private var queuedMainKeys: Set<UInt64> = []
+    private var queuedMainKeys: Set<RenderJobKey> = []
     private var isMainPumpScheduled = false
 
     // Drag marquee state
@@ -513,8 +523,8 @@ private final class PageGridView: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    private static func jobKey(index: Int, isPreview: Bool) -> UInt64 {
-        (UInt64(max(0, index)) << 1) | (isPreview ? 1 : 0)
+    private static func jobKey(index: Int, isPreview: Bool, fingerprint: Int) -> RenderJobKey {
+        RenderJobKey(index: index, isPreview: isPreview, fingerprint: fingerprint)
     }
 
     override func updateTrackingAreas() {
@@ -861,10 +871,12 @@ private final class PageGridView: NSView, NSMenuItemValidation {
             paperPath.fill()
             NSGraphicsContext.restoreGraphicsState()
 
-            // Rendered page thumbnail (warm cache, parallel CGPDF background + main-thread annotation fallback)
+            // Rendered page thumbnail (warm cache keyed by per-page content/annotation/rotation fingerprint)
             let key = NSNumber(value: index)
+            let fingerprint = pageFingerprint(page)
             let cached = thumbnailCache.object(forKey: key)
-            if let img = cached?.image {
+            let isCacheFresh = (cached?.fingerprint == fingerprint)
+            if isCacheFresh, let img = cached?.image {
                 NSGraphicsContext.saveGraphicsState()
                 paperPath.addClip()
                 img.draw(
@@ -882,23 +894,25 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                 paperPath.fill()
             }
 
-            let cachedW = cached?.pixelWidth ?? 0
-            if cached == nil {
+            let freshWidth = isCacheFresh ? (cached?.pixelWidth ?? 0) : 0
+            if !isCacheFresh {
                 enqueueThumbnailRender(
                     index: index,
                     page: page,
                     document: doc,
                     pixelWidth: previewPixelWidth,
-                    isPreview: true
+                    isPreview: true,
+                    fingerprint: fingerprint
                 )
             }
-            if cached == nil || cachedW < targetPixelWidth * 0.78 {
+            if !isCacheFresh || freshWidth < targetPixelWidth * 0.78 {
                 enqueueThumbnailRender(
                     index: index,
                     page: page,
                     document: doc,
                     pixelWidth: targetPixelWidth,
-                    isPreview: false
+                    isPreview: false,
+                    fingerprint: fingerprint
                 )
             }
 
@@ -1040,18 +1054,80 @@ private final class PageGridView: NSView, NSMenuItemValidation {
         return false
     }
 
+    private func pageFingerprint(_ page: PDFPage) -> Int {
+        var hasher = Hasher()
+        hasher.combine(page.rotation)
+        let crop = page.bounds(for: .cropBox)
+        hasher.combine(crop.origin.x.bitPattern)
+        hasher.combine(crop.origin.y.bitPattern)
+        hasher.combine(crop.size.width.bitPattern)
+        hasher.combine(crop.size.height.bitPattern)
+        if let ref = page.pageRef {
+            hasher.combine(ObjectIdentifier(ref))
+        } else {
+            hasher.combine(0)
+        }
+
+        let anns = page.annotations
+        hasher.combine(anns.count)
+        for ann in anns {
+            let type = ann.type ?? ""
+            if type == "Popup" { continue }
+            hasher.combine(type)
+            hasher.combine(ann.shouldDisplay)
+            let b = ann.bounds
+            hasher.combine(b.origin.x.bitPattern)
+            hasher.combine(b.origin.y.bitPattern)
+            hasher.combine(b.size.width.bitPattern)
+            hasher.combine(b.size.height.bitPattern)
+            hasher.combine(ann.contents)
+            hasher.combine(ann.border?.lineWidth.bitPattern)
+            hasher.combine(ann.font?.pointSize.bitPattern)
+            hasher.combine(ann.paths?.count)
+            hasher.combine(ann.quadrilateralPoints?.count)
+            hasher.combine(MacPDFAnnotationTag.tag(ann))
+            hashColor(ann.color, into: &hasher)
+            if let interior = ann.interiorColor {
+                hashColor(interior, into: &hasher)
+            }
+            if let fontColor = ann.fontColor {
+                hashColor(fontColor, into: &hasher)
+            }
+        }
+        return hasher.finalize()
+    }
+
+    private func hashColor(_ color: NSColor, into hasher: inout Hasher) {
+        if let srgb = color.usingColorSpace(.sRGB) {
+            hasher.combine(srgb.redComponent.bitPattern)
+            hasher.combine(srgb.greenComponent.bitPattern)
+            hasher.combine(srgb.blueComponent.bitPattern)
+            hasher.combine(srgb.alphaComponent.bitPattern)
+        } else {
+            hasher.combine(color.description)
+        }
+    }
+
     private func enqueueThumbnailRender(
         index: Int,
         page: PDFPage,
         document: PDFDocument,
         pixelWidth: CGFloat,
-        isPreview: Bool
+        isPreview: Bool,
+        fingerprint: Int
     ) {
-        let key = Self.jobKey(index: index, isPreview: isPreview)
-        let cachedW = thumbnailCache.object(forKey: NSNumber(value: index))?.pixelWidth ?? 0
-        guard cachedW < pixelWidth * (isPreview ? 0.90 : 0.78) else { return }
+        let key = Self.jobKey(index: index, isPreview: isPreview, fingerprint: fingerprint)
+        if let cached = thumbnailCache.object(forKey: NSNumber(value: index)),
+           cached.fingerprint == fingerprint,
+           cached.pixelWidth >= pixelWidth * (isPreview ? 0.90 : 0.78) {
+            return
+        }
 
-        if !hasVisibleLiveAnnotations(page), let cgDoc = document.documentRef {
+        if !hasVisibleLiveAnnotations(page),
+           let cgDoc = document.documentRef,
+           cgDoc.isUnlocked,
+           cgDoc.numberOfPages == document.pageCount,
+           page.pageRef === cgDoc.page(at: index + 1) {
             guard !queuedBGKeys.contains(key), !inFlightBGKeys.contains(key) else { return }
             let effectiveSize = effectivePageSize(page)
             let effectiveRotation = ((page.rotation % 360) + 360) % 360
@@ -1061,6 +1137,7 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                 generation: renderGeneration,
                 pixelWidth: pixelWidth,
                 isPreview: isPreview,
+                fingerprint: fingerprint,
                 effectiveSize: effectiveSize,
                 effectiveRotation: effectiveRotation,
                 cgDocument: cgDoc
@@ -1071,7 +1148,9 @@ private final class PageGridView: NSView, NSMenuItemValidation {
         } else {
             guard !queuedMainKeys.contains(key) else { return }
             queuedMainKeys.insert(key)
-            pendingMainRenders.append(MainRenderJob(index: index, pixelWidth: pixelWidth, isPreview: isPreview))
+            pendingMainRenders.append(
+                MainRenderJob(index: index, pixelWidth: pixelWidth, isPreview: isPreview, fingerprint: fingerprint)
+            )
             scheduleMainThumbnailPump()
         }
     }
@@ -1084,7 +1163,7 @@ private final class PageGridView: NSView, NSMenuItemValidation {
             pendingBGRenders = pendingBGRenders.filter { job in
                 let keep = job.index < itemRects.count && itemRects[job.index].intersects(keepRect)
                 if !keep {
-                    queuedBGKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview))
+                    queuedBGKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview, fingerprint: job.fingerprint))
                 }
                 return keep
             }
@@ -1094,11 +1173,16 @@ private final class PageGridView: NSView, NSMenuItemValidation {
             // Priority: visible preview -> visible full -> offscreen preview -> offscreen full
             let pickPos = pickNextBGIndex(visibleRect: visibleRect)
             let job = pendingBGRenders.remove(at: pickPos)
-            let key = Self.jobKey(index: job.index, isPreview: job.isPreview)
+            let key = Self.jobKey(index: job.index, isPreview: job.isPreview, fingerprint: job.fingerprint)
             queuedBGKeys.remove(key)
 
-            let cachedW = thumbnailCache.object(forKey: NSNumber(value: job.index))?.pixelWidth ?? 0
-            if cachedW >= job.pixelWidth * (job.isPreview ? 0.90 : 0.78) {
+            if let cached = thumbnailCache.object(forKey: NSNumber(value: job.index)),
+               cached.fingerprint == job.fingerprint,
+               cached.pixelWidth >= job.pixelWidth * (job.isPreview ? 0.90 : 0.78) {
+                continue
+            }
+
+            if let doc = document, let page = doc.page(at: job.index), pageFingerprint(page) != job.fingerprint {
                 continue
             }
 
@@ -1113,12 +1197,17 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                     self.activeBGRenderCount = max(0, self.activeBGRenderCount - 1)
                     if self.renderGeneration == gen {
                         self.inFlightBGKeys.remove(key)
-                        if let rendered {
+                        if let rendered,
+                           let doc = self.document,
+                           let page = doc.page(at: job.index),
+                           self.pageFingerprint(page) == job.fingerprint {
                             let cacheKey = NSNumber(value: job.index)
-                            let existingW = self.thumbnailCache.object(forKey: cacheKey)?.pixelWidth ?? 0
-                            if existingW < job.pixelWidth {
+                            let existing = self.thumbnailCache.object(forKey: cacheKey)
+                            let shouldStore = (existing?.fingerprint != job.fingerprint) ||
+                                ((existing?.pixelWidth ?? 0) < job.pixelWidth)
+                            if shouldStore {
                                 self.thumbnailCache.setObject(
-                                    CachedThumbnail(image: rendered, pixelWidth: job.pixelWidth),
+                                    CachedThumbnail(image: rendered, pixelWidth: job.pixelWidth, fingerprint: job.fingerprint),
                                     forKey: cacheKey
                                 )
                                 if job.index < self.itemRects.count {
@@ -1220,7 +1309,7 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                 self.pendingMainRenders = self.pendingMainRenders.filter { job in
                     let keep = job.index < self.itemRects.count && self.itemRects[job.index].intersects(keepRect)
                     if !keep {
-                        self.queuedMainKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview))
+                        self.queuedMainKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview, fingerprint: job.fingerprint))
                     }
                     return keep
                 }
@@ -1231,12 +1320,16 @@ private final class PageGridView: NSView, NSMenuItemValidation {
             while rendered < batchSize && !self.pendingMainRenders.isEmpty {
                 let pickPos = self.pickNextMainIndex(visibleRect: visibleRect)
                 let job = self.pendingMainRenders.remove(at: pickPos)
-                self.queuedMainKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview))
+                self.queuedMainKeys.remove(Self.jobKey(index: job.index, isPreview: job.isPreview, fingerprint: job.fingerprint))
 
                 guard let page = doc.page(at: job.index) else { continue }
+                let currentFP = self.pageFingerprint(page)
+                if currentFP != job.fingerprint { continue }
+
                 let key = NSNumber(value: job.index)
-                let cachedW = self.thumbnailCache.object(forKey: key)?.pixelWidth ?? 0
-                if cachedW >= job.pixelWidth * (job.isPreview ? 0.90 : 0.78) {
+                if let cached = self.thumbnailCache.object(forKey: key),
+                   cached.fingerprint == currentFP,
+                   cached.pixelWidth >= job.pixelWidth * (job.isPreview ? 0.90 : 0.78) {
                     continue
                 }
 
@@ -1245,7 +1338,7 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                 let thumbSize = NSSize(width: job.pixelWidth, height: round(job.pixelWidth * aspect))
                 let image = page.thumbnail(of: thumbSize, for: .cropBox)
                 self.thumbnailCache.setObject(
-                    CachedThumbnail(image: image, pixelWidth: job.pixelWidth),
+                    CachedThumbnail(image: image, pixelWidth: job.pixelWidth, fingerprint: currentFP),
                     forKey: key
                 )
                 if job.index < self.itemRects.count {
