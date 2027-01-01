@@ -304,6 +304,121 @@ enum SelfTest {
             check(false, "create and load multipage.pdf")
         }
 
+        // 10. PDFSavePipeline sanitization, per-shape palettes, ink move, & flattened export tests
+        if let sanitizedData = PDFSavePipeline.serialize(doc, flattened: false) {
+            let rawStr = String(decoding: sanitizedData, as: UTF8.self)
+            check(!rawStr.contains("/AAPL:AKExtras"), "PDFSavePipeline strips /AAPL:AKExtras from annotations")
+            check(!rawStr.contains("/DA /"), "PDFSavePipeline converts /DA NameObjects into proper PDF strings")
+            if let sReload = PDFDocument(data: sanitizedData), let sp0 = sReload.page(at: 0) {
+                sReload.delegate = PDFDocAnnotationDelegate.shared
+                let expectedCount = doc.page(at: 0)?.annotations.count ?? -1
+                check(sp0.annotations.count == expectedCount, "sanitized PDF reloads all annotations (\(sp0.annotations.count))")
+            } else {
+                check(false, "sanitized PDF reloads cleanly")
+            }
+        } else {
+            check(false, "PDFSavePipeline.serialize returned data")
+        }
+
+        if let flatData = PDFSavePipeline.serialize(doc, flattened: true),
+           let flatDoc = PDFDocument(data: flatData),
+           let fp0 = flatDoc.page(at: 0) {
+            check(flatDoc.pageCount == doc.pageCount && fp0.annotations.isEmpty, "flattened PDF burns in all annotations cleanly (remaining: \(fp0.annotations.count))")
+        } else {
+            check(false, "flattened PDF serialization")
+        }
+
+        // Verify per-shape independent color & size persistence
+        let ts = ToolState.shared
+        let red = NSColor(srgbRed: 0.92, green: 0.20, blue: 0.18, alpha: 1.0)
+        let pink = NSColor(srgbRed: 0.95, green: 0.28, blue: 0.58, alpha: 1.0)
+        let orange = NSColor(srgbRed: 1.0, green: 0.55, blue: 0.0, alpha: 1.0)
+        ts.setColor(red, forShape: .box)
+        ts.setSize(4, forShape: .box)
+        ts.setColor(pink, forShape: .circle)
+        ts.setSize(2, forShape: .circle)
+        ts.setColor(orange, forShape: .arrow)
+        ts.setSize(5, forShape: .arrow)
+
+        ts.shapeKind = .box
+        check(abs(ts.color(for: .shape).redComponent - 0.92) < 0.02 && abs(ts.size(for: .shape) - 4) < 0.1, "Box keeps independent Red color & 4pt width")
+        ts.shapeKind = .circle
+        check(abs(ts.color(for: .shape).blueComponent - 0.58) < 0.02 && abs(ts.size(for: .shape) - 2) < 0.1, "Circle keeps independent Pink color & 2pt width")
+        ts.shapeKind = .arrow
+        check(abs(ts.color(for: .shape).greenComponent - 0.55) < 0.02 && abs(ts.size(for: .shape) - 5) < 0.1, "Arrow keeps independent Orange color & 5pt width")
+
+        // Restore default shape colors
+        ts.setColor(ShapeKind.box.defaultColor, forShape: .box)
+        ts.setSize(ShapeKind.box.defaultSize, forShape: .box)
+        ts.setColor(ShapeKind.circle.defaultColor, forShape: .circle)
+        ts.setSize(ShapeKind.circle.defaultSize, forShape: .circle)
+        ts.setColor(ShapeKind.arrow.defaultColor, forShape: .arrow)
+        ts.setSize(ShapeKind.arrow.defaultSize, forShape: .arrow)
+
+        // Verify PDFSavePipeline preserves fractional floats (/CA 0.82), keeps keys after them, fixes /DA, & skips /Prev
+        do {
+            var buf = "%PDF-1.4\n"
+            let objs = [
+                "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+                "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+                "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>\nendobj\n",
+                "4 0 obj\n<< /Type /Annotation /Subtype /Square /Rect [10 10 100 100] /CA 0.82 /C [1 0.88 0.15] /DA /0#20g#20Helvetica#2016#20Tf /AAPL:AKExtras << /Foo (Bar) >> >>\nendobj\n"
+            ]
+            var offs = [0]
+            for o in objs {
+                offs.append(buf.utf8.count)
+                buf += o
+            }
+            let xOff = buf.utf8.count
+            buf += "xref\n0 \(offs.count)\n0000000000 65535 f \n"
+            for i in 1..<offs.count {
+                buf += String(format: "%010d 00000 n \n", offs[i])
+            }
+            buf += "trailer\n<< /Size \(offs.count) /Root 1 0 R >>\nstartxref\n\(xOff)\n%%EOF\n"
+            let outBytes = PDFSavePipeline.sanitize(Data(buf.utf8))
+            let outStr = String(decoding: outBytes, as: UTF8.self)
+            check(
+                outStr.contains("/CA 0.82") &&
+                outStr.contains("/C [1 0.88 0.15]") &&
+                !outStr.contains("/AAPL:AKExtras") &&
+                outStr.contains("/F 4") &&
+                outStr.contains("/DA (0 g /Helv 16 Tf)"),
+                "PDFSavePipeline preserves float /CA 0.82, keeps following keys, fixes /DA after color op, strips AKExtras, adds /F 4"
+            )
+
+            // Verify incremental-update PDF (/Prev in trailer) is left untouched
+            let incBuf = buf.replacingOccurrences(of: "<< /Size \(offs.count) /Root 1 0 R >>", with: "<< /Size \(offs.count) /Root 1 0 R /Prev 123 >>")
+            let incData = Data(incBuf.utf8)
+            check(PDFSavePipeline.sanitize(incData) == incData, "PDFSavePipeline safely leaves /Prev incremental-update PDFs untouched")
+        }
+
+        // Verify Ink moveAnnotation shifts bounds AND /InkList coordinates cleanly after reload
+        if let moveInk = AnnotationFactory.ink(points: [CGPoint(x: 60, y: 60), CGPoint(x: 160, y: 80)], width: 4, color: red),
+           let mDoc = PDFDocument(url: sampleURL),
+           let mp0 = mDoc.page(at: 0) {
+            mp0.addAnnotation(moveInk)
+            if let d1 = PDFSavePipeline.serialize(mDoc),
+               let mDoc2 = PDFDocument(data: d1),
+               let ink2 = mDoc2.page(at: 0)?.annotations.first(where: { $0.type == "Ink" }) {
+                let oldBounds = ink2.bounds
+                AnnotationFactory.moveAnnotation(ink2, by: CGPoint(x: 80, y: -40))
+                if let d2 = PDFSavePipeline.serialize(mDoc2),
+                   let mDoc3 = PDFDocument(data: d2),
+                   let ink3 = mDoc3.page(at: 0)?.annotations.first(where: { $0.type == "Ink" }) {
+                    check(
+                        abs(ink3.bounds.minX - (oldBounds.minX + 80)) < 1.0 &&
+                        abs(ink3.bounds.minY - (oldBounds.minY - 40)) < 1.0 &&
+                        (ink3.paths?.count ?? 0) >= 1,
+                        "AnnotationFactory.moveAnnotation persists shifted Ink bounds & paths across save/reload"
+                    )
+                } else {
+                    check(false, "re-serialize moved Ink")
+                }
+            } else {
+                check(false, "reload Ink before move")
+            }
+        }
+
         return passed ? 0 : 1
     }
 
@@ -376,10 +491,13 @@ enum SelfTest {
         check(wc.sidebarWidth >= 120, "thumbnail sidebar width >= 120 (got \(wc.sidebarWidth))")
 
         let pdfView = wc.annotatingPDFView
+        // Suppress autosave on read-only input fixture until our dedicated autosave test
+        doc.isAutosaveSuppressed = true
+
         check(pdfView.document != nil, "pdfView.document is loaded")
 
-        // 0. Toolbar has 8 tools (no Mouse button), default Mouse mode + tap-again deselect + universal zoom
-        check(Tool.toolbarTools.count == 8 && !Tool.toolbarTools.contains(.select), "toolbar has 8 annotation tools and no Mouse button")
+        // 0. Toolbar has 9 tools (no Mouse button), default Mouse mode + tap-again deselect + universal zoom
+        check(Tool.toolbarTools.count == 9 && !Tool.toolbarTools.contains(.select), "toolbar has 9 annotation tools and no Mouse button")
         check(ToolState.shared.tool == .select, "default tool is Mouse / Select")
         wc.toolbar.simulateToolSegmentTap(.pen)
         check(ToolState.shared.tool == .pen, "tapping Pen activates Pen tool")
@@ -794,7 +912,7 @@ enum SelfTest {
         check(renderPageToPNG(rPage0, to: savedRenderURL, scale: 2.0), "rendered saved_render.png")
 
         // Verify black text inside the yellow Multiply Highlight Box stays pure black (not covered!)
-        if let savedRep = NSBitmapImageRep(data: (try? Data(contentsOf: savedRenderURL)) ?? Data()), !boxHighlightRect.isEmpty {
+            if let savedRep = NSBitmapImageRep(data: (try? Data(contentsOf: savedRenderURL)) ?? Data()), !boxHighlightRect.isEmpty {
             let scale: CGFloat = 2.0
             let pxW = savedRep.pixelsWide
             let pxH = savedRep.pixelsHigh
@@ -811,7 +929,7 @@ enum SelfTest {
                         if c.redComponent < 0.15 && c.greenComponent < 0.15 && c.blueComponent < 0.15 {
                             foundPureBlackText = true
                         }
-                        if c.redComponent > 0.8 && c.greenComponent > 0.75 && c.blueComponent < 0.65 {
+                        if c.redComponent > 0.85 && c.greenComponent > 0.78 && c.blueComponent < 0.58 {
                             foundYellowBg = true
                         }
                     }
@@ -819,7 +937,84 @@ enum SelfTest {
                 }
                 x += 1.0
             }
-            check(foundPureBlackText && foundYellowBg, "saved Multiply Highlight Box preserves pure black text over yellow fill (black=\(foundPureBlackText), yellow=\(foundYellowBg))")
+            check(foundPureBlackText && foundYellowBg, "saved Multiply Highlight Box preserves pure black text over vivid yellow fill (black=\(foundPureBlackText), yellow=\(foundYellowBg))")
+        }
+
+        // 8b. Export Flattened PDF test (for WhatsApp / mobile sharing)
+        let flattenedURL = outURL.appendingPathComponent("flattened.pdf")
+        check(doc.exportFlattenedPDF(to: flattenedURL), "exportFlattenedPDF wrote flattened.pdf")
+        if let flatDoc = PDFDocument(url: flattenedURL), let flatP0 = flatDoc.page(at: 0) {
+            check(flatP0.annotations.isEmpty, "flattened.pdf has 0 mutable annotations (baked into page)")
+        } else {
+            check(false, "flattened.pdf reloadable")
+        }
+
+        // 8c. Area Selection & Group Move (Pen + Text + Shape) with single-step Undo/Redo
+        ToolState.shared.tool = .lasso
+        let preGroupRect = CGRect(x: 30, y: pageBounds.height - 460, width: 520, height: 220)
+        pdfView.selectAreaForTest(rect: preGroupRect, on: page0)
+        let selectedBeforeMove = pdfView.selectedAnnotationsForTest
+        check(selectedBeforeMove.count >= 2, "Area selection captured multiple annotations (\(selectedBeforeMove.count))")
+        let originsBefore = selectedBeforeMove.map { $0.bounds.origin }
+        let moveDelta = CGPoint(x: 24, y: -18)
+        pdfView.moveSelectedForTest(by: moveDelta)
+        pump(0.08)
+        let movedAll = zip(selectedBeforeMove, originsBefore).allSatisfy { ann, orig in
+            abs(ann.bounds.minX - (orig.x + moveDelta.x)) < 0.5 &&
+            abs(ann.bounds.minY - (orig.y + moveDelta.y)) < 0.5
+        }
+        check(movedAll, "Group move shifted all selected annotations by (24, -18)")
+        doc.undoManager?.undo()
+        pump(0.05)
+        let undoneAll = zip(selectedBeforeMove, originsBefore).allSatisfy { ann, orig in
+            abs(ann.bounds.minX - orig.x) < 0.5 &&
+            abs(ann.bounds.minY - orig.y) < 0.5
+        }
+        check(undoneAll, "Single Undo restored all moved annotations")
+        doc.undoManager?.redo()
+        pump(0.05)
+        let redoneAll = zip(selectedBeforeMove, originsBefore).allSatisfy { ann, orig in
+            abs(ann.bounds.minX - (orig.x + moveDelta.x)) < 0.5 &&
+            abs(ann.bounds.minY - (orig.y + moveDelta.y)) < 0.5
+        }
+        check(redoneAll, "Single Redo re-moved all selected annotations")
+        doc.undoManager?.undo()
+        pump(0.05)
+
+        // 8d. Automatic Save Test (NO Cmd+S called — reload directly from disk after ~1.1s!)
+        let autosaveURL = outURL.appendingPathComponent("autosave_test.pdf")
+        try? FileManager.default.removeItem(at: autosaveURL)
+        try? FileManager.default.copyItem(at: pdfURL, to: autosaveURL)
+        var autoDocObj: PDFDoc?
+        var autoDone = false
+        NSDocumentController.shared.openDocument(withContentsOf: autosaveURL, display: true) { d, _, _ in
+            autoDocObj = d as? PDFDoc
+            autoDone = true
+        }
+        let autoDeadline = Date(timeIntervalSinceNow: 4.0)
+        while !autoDone && Date() < autoDeadline {
+            pump(0.05)
+        }
+        pump(0.15)
+        if let aDoc = autoDocObj,
+           let aPDF = aDoc.pdf,
+           let aPage = aPDF.page(at: 0),
+           let aWC = aDoc.windowControllers.first as? DocumentWindowController {
+            let aView = aWC.annotatingPDFView
+            let penNote = AnnotationFactory.ink(points: [CGPoint(x: 80, y: 500), CGPoint(x: 180, y: 510)], width: 4, color: .systemRed)!
+            let txtNote = AnnotationFactory.freeText("AutoSaved!", at: CGPoint(x: 220, y: 520), fontSize: 16, color: .black)
+            aView.addAnnotations([(aPage, penNote), (aPage, txtNote)], name: "Add AutoSave Test")
+            pump(1.25) // Wait for 0.8s debounced autosave to commit automatically!
+            if let diskDoc = PDFDocument(url: autosaveURL), let dp0 = diskDoc.page(at: 0) {
+                let hasInkOnDisk = dp0.annotations.contains { $0.type == "Ink" }
+                let hasTextOnDisk = dp0.annotations.contains { $0.type == "FreeText" && $0.contents == "AutoSaved!" }
+                check(hasInkOnDisk && hasTextOnDisk, "Auto-save persisted Ink + FreeText to disk without Cmd+S (ink=\(hasInkOnDisk), text=\(hasTextOnDisk))")
+            } else {
+                check(false, "reload autosave_test.pdf from disk")
+            }
+            check(aDoc.undoManager?.canUndo == true, "Undo stack stays intact after auto-save")
+        } else {
+            check(false, "open autosave_test.pdf")
         }
 
         // 9. Image-Only Slide OCR Highlight Test (zero embedded PDF text!)

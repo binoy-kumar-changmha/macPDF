@@ -62,8 +62,10 @@ final class MultiplyShapeAnnotation: PDFAnnotation {
 
         if isHighlightFill {
             context.setBlendMode(.multiply)
-            let fillColor = interiorColor ?? color.withAlphaComponent(0.55)
-            context.setFillColor(fillColor.cgColor)
+            let baseFill = (interiorColor ?? color).usingColorSpace(.sRGB) ?? color
+            let stored = (value(forAnnotationKey: AnnotationFactory.opacityKey) as? NSNumber)?.doubleValue
+            let op = stored.map { CGFloat($0) } ?? AnnotationFactory.shapeHighlightOpacity(for: baseFill)
+            context.setFillColor(baseFill.withAlphaComponent(op).cgColor)
             if isCircle {
                 context.fillEllipse(in: r)
             } else {
@@ -72,8 +74,9 @@ final class MultiplyShapeAnnotation: PDFAnnotation {
         }
 
         if lw > 0 {
+            let strokeColor = color.usingColorSpace(.sRGB) ?? color
             context.setBlendMode(isHighlightFill ? .multiply : .normal)
-            context.setStrokeColor(color.cgColor)
+            context.setStrokeColor(strokeColor.withAlphaComponent(isHighlightFill ? 0.95 : 1.0).cgColor)
             context.setLineWidth(lw)
             if isCircle {
                 context.strokeEllipse(in: r)
@@ -108,7 +111,10 @@ final class CurvedArrowAnnotation: PDFAnnotation {
     private func drawMultiplyMarker(paths: [NSBezierPath], in context: CGContext) {
         context.saveGState()
         context.setBlendMode(.multiply)
-        context.setStrokeColor(color.cgColor)
+        let baseColor = color.usingColorSpace(.sRGB) ?? color
+        let stored = (value(forAnnotationKey: AnnotationFactory.opacityKey) as? NSNumber)?.doubleValue
+        let op = stored.map { CGFloat($0) } ?? AnnotationFactory.markerOpacity(for: baseColor)
+        context.setStrokeColor(baseColor.withAlphaComponent(op).cgColor)
         context.setLineWidth(max(1.0, border?.lineWidth ?? 16.0))
         context.setLineCap(.round)
         context.setLineJoin(.round)

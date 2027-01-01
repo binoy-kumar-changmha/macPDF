@@ -13,6 +13,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
     private var toolObserverId: UUID?
     private var pageObserver: NSObjectProtocol?
     private var resignKeyObserver: NSObjectProtocol?
+    private var resignActiveObserver: NSObjectProtocol?
     private var didConfigureTabbing = false
 
     var annotatingPDFView: AnnotatingPDFView { pdfView }
@@ -27,7 +28,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 980, height: 500)
+        window.minSize = NSSize(width: 1120, height: 500)
         window.center()
         window.setFrameAutosaveName("MacPDFWindow")
         window.tabbingMode = .preferred
@@ -40,6 +41,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         pdfView.commitPendingEditsBeforeClose()
+        (document as? PDFDoc)?.flushAutosaveImmediately()
         return true
     }
 
@@ -63,6 +65,9 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
             NotificationCenter.default.removeObserver(obs)
         }
         if let obs = resignKeyObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = resignActiveObserver {
             NotificationCenter.default.removeObserver(obs)
         }
     }
@@ -148,7 +153,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
             if isFocusedWindow && self.isPageOverviewVisible && ToolState.shared.tool != .select {
                 self.setPageOverviewVisible(false)
             }
-            self.pdfView.applyPendingSelectionForToolChange()
+            self.pdfView.applyPendingSelectionForToolChange(isFocusedWindow: isFocusedWindow)
         }
 
         pageObserver = NotificationCenter.default.addObserver(
@@ -169,12 +174,31 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
                 self?.pageOverviewView.cancelPendingInteractions()
             }
         }
+
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.pdfView.commitPendingEditsBeforeClose()
+            (self?.document as? PDFDoc)?.flushAutosaveImmediately()
+        }
+
+        pdfView.onDocumentMutated = { [weak self] in
+            (self?.document as? PDFDoc)?.scheduleAutosave()
+        }
     }
 
     private func loadPDF(from doc: PDFDoc) {
         pdfView.resetTransientState()
         pdfView.document = doc.pdf
         pdfView.docUndo = doc.undoManager
+        doc.isInteractionActive = { [weak self] in
+            self?.pdfView.hasActiveInteraction ?? false
+        }
+        doc.onSaveStateChanged = { [weak self] status in
+            self?.toolbarView.setSaveStatus(status)
+        }
         updatePageLabel()
 
         if let pdf = doc.pdf, pdf.isLocked {
@@ -346,6 +370,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         if visible {
             guard let doc = pdfView.document, !doc.isLocked, doc.pageCount > 0 else { return }
             pdfView.commitPendingEditsBeforeClose()
+            pdfView.clearAnnotationSelection()
             if ToolState.shared.tool != .select {
                 ToolState.shared.tool = .select
             }
@@ -410,7 +435,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
                 }
                 return
             }
-            if !extracted.write(to: destURL) {
+            if !PDFPageExtractor.write(extracted, to: destURL) {
                 let alert = NSAlert()
                 alert.alertStyle = .warning
                 alert.messageText = "Could not save extracted PDF"
@@ -428,6 +453,53 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
                     if newDoc != nil {
                         self?.setPageOverviewVisible(false)
                     }
+                }
+            }
+        }
+    }
+
+    @objc func exportFlattenedPDFAction(_ sender: Any?) {
+        guard let window, let doc = document as? PDFDoc, let pdf = doc.pdf, !pdf.isLocked, pdf.pageCount > 0 else {
+            return
+        }
+        pdfView.commitPendingEditsBeforeClose()
+        doc.flushAutosaveImmediately()
+
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.pdf]
+        panel.canCreateDirectories = true
+        panel.title = "Export Flattened PDF (For Sharing)"
+        panel.prompt = "Export"
+        let baseName = doc.fileURL?.deletingPathExtension().lastPathComponent ?? "Document"
+        panel.nameFieldStringValue = "\(baseName) (Flattened).pdf"
+        if let dir = doc.fileURL?.deletingLastPathComponent() {
+            panel.directoryURL = dir
+        }
+
+        let currentURL = doc.fileURL?.standardizedFileURL
+        panel.beginSheetModal(for: window) { [weak window] response in
+            guard response == .OK, let destURL = panel.url else { return }
+            if let currentURL, destURL.standardizedFileURL == currentURL {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Cannot Overwrite Open Document"
+                alert.informativeText = "Please choose a different filename for the flattened copy so you keep your editable original."
+                if let window {
+                    alert.beginSheetModal(for: window)
+                } else {
+                    alert.runModal()
+                }
+                return
+            }
+            if !doc.exportFlattenedPDF(to: destURL) {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Could not export flattened PDF"
+                alert.informativeText = "MacPDF was unable to write to \"\(destURL.lastPathComponent)\"."
+                if let window {
+                    alert.beginSheetModal(for: window)
+                } else {
+                    alert.runModal()
                 }
             }
         }
@@ -461,6 +533,8 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
             return unlocked
         case #selector(extractSelectedPagesAction(_:)):
             return unlocked && (!isPageOverviewVisible || !pageOverviewView.selectedPageIndices.isEmpty)
+        case #selector(exportFlattenedPDFAction(_:)):
+            return unlocked
         case #selector(nextPageAction(_:)):
             return unlocked && !isPageOverviewVisible && pdfView.canGoToNextPage
         case #selector(prevPageAction(_:)):

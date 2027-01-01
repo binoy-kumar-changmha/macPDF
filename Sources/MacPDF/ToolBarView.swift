@@ -80,6 +80,7 @@ final class ToolBarView: NSVisualEffectView {
     private let sizeCaption = NSTextField(labelWithString: "Size")
     private let sizeSlider = NSSlider()
     private let sizeValueLabel = NSTextField(labelWithString: "16 pt")
+    private let saveStatusLabel = NSTextField(labelWithString: "")
     private let pageLabel = NSTextField(labelWithString: "Page 1 of 1")
     private let zoomOutButton = NSButton()
     private let zoomInButton = NSButton()
@@ -107,6 +108,22 @@ final class ToolBarView: NSVisualEffectView {
 
     func setPageText(_ text: String) {
         pageLabel.stringValue = text
+    }
+
+    func setSaveStatus(_ status: PDFDoc.SaveStatus) {
+        switch status {
+        case .idle:
+            saveStatusLabel.stringValue = ""
+            saveStatusLabel.isHidden = true
+        case .saving:
+            saveStatusLabel.stringValue = "Saving…"
+            saveStatusLabel.textColor = .secondaryLabelColor
+            saveStatusLabel.isHidden = false
+        case .saved:
+            saveStatusLabel.stringValue = "Saved"
+            saveStatusLabel.textColor = .tertiaryLabelColor
+            saveStatusLabel.isHidden = false
+        }
     }
 
     func setPageOverviewActive(_ active: Bool) {
@@ -173,6 +190,7 @@ final class ToolBarView: NSVisualEffectView {
         }
         toolSegment.target = self
         toolSegment.action = #selector(toolSegmentChanged)
+        toolSegment.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(toolSegment)
 
         // 3. Separator
@@ -215,6 +233,7 @@ final class ToolBarView: NSVisualEffectView {
         shapeFillButton.action = #selector(shapeFillToggled)
         shapeControlsStack.addArrangedSubview(shapeFillButton)
         shapeControlsStack.isHidden = true
+        shapeControlsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(shapeControlsStack)
 
         // 4. 12 Color Swatches
@@ -229,6 +248,7 @@ final class ToolBarView: NSVisualEffectView {
             swatchButtons.append(btn)
             swatchStack.addArrangedSubview(btn)
         }
+        swatchStack.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(swatchStack)
 
         // 5. ColorWell
@@ -257,9 +277,10 @@ final class ToolBarView: NSVisualEffectView {
         stack.addArrangedSubview(sizeCaption)
 
         sizeSlider.translatesAutoresizingMaskIntoConstraints = false
-        let sliderWidth = sizeSlider.widthAnchor.constraint(equalToConstant: 76)
+        let sliderWidth = sizeSlider.widthAnchor.constraint(equalToConstant: 68)
         sliderWidth.priority = NSLayoutConstraint.Priority(400)
         sliderWidth.isActive = true
+        sizeSlider.widthAnchor.constraint(greaterThanOrEqualToConstant: 56).isActive = true
         sizeSlider.isContinuous = true
         sizeSlider.target = self
         sizeSlider.action = #selector(sizeSliderChanged(_:))
@@ -269,7 +290,7 @@ final class ToolBarView: NSVisualEffectView {
         sizeValueLabel.textColor = .secondaryLabelColor
         sizeValueLabel.alignment = .right
         sizeValueLabel.translatesAutoresizingMaskIntoConstraints = false
-        sizeValueLabel.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        sizeValueLabel.widthAnchor.constraint(equalToConstant: 34).isActive = true
         stack.addArrangedSubview(sizeValueLabel)
 
         // 7. Flexible Spacer
@@ -277,6 +298,14 @@ final class ToolBarView: NSVisualEffectView {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         stack.addArrangedSubview(spacer)
+
+        // 7b. Autosave status pill
+        saveStatusLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        saveStatusLabel.textColor = .tertiaryLabelColor
+        saveStatusLabel.setContentHuggingPriority(.required, for: .horizontal)
+        saveStatusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        saveStatusLabel.isHidden = true
+        stack.addArrangedSubview(saveStatusLabel)
 
         // 8. Page label
         pageLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
@@ -292,6 +321,7 @@ final class ToolBarView: NSVisualEffectView {
         zoomOutButton.toolTip = "Zoom Out (⌘-)"
         zoomOutButton.target = self
         zoomOutButton.action = #selector(zoomOutTapped)
+        zoomOutButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(zoomOutButton)
 
         zoomInButton.bezelStyle = .texturedRounded
@@ -300,6 +330,7 @@ final class ToolBarView: NSVisualEffectView {
         zoomInButton.toolTip = "Zoom In (⌘=)"
         zoomInButton.target = self
         zoomInButton.action = #selector(zoomInTapped)
+        zoomInButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(zoomInButton)
 
         fitButton.bezelStyle = .texturedRounded
@@ -308,6 +339,7 @@ final class ToolBarView: NSVisualEffectView {
         fitButton.toolTip = "Zoom to Fit (⌘0)"
         fitButton.target = self
         fitButton.action = #selector(fitTapped)
+        fitButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         stack.addArrangedSubview(fitButton)
 
         observerId = toolState.addObserver { [weak self] in
@@ -364,9 +396,10 @@ final class ToolBarView: NSVisualEffectView {
 
         if let range = tool.sizeRange {
             sizeSlider.isEnabled = true
-            sizeSlider.minValue = Double(range.lowerBound)
+            let minVal: Double = (tool == .shape && toolState.shapeKind == .arrow) ? 1.5 : Double(range.lowerBound)
+            sizeSlider.minValue = minVal
             sizeSlider.maxValue = Double(range.upperBound)
-            let sz = toolState.size(for: tool)
+            let sz = max(CGFloat(minVal), toolState.size(for: tool))
             sizeSlider.doubleValue = Double(sz)
             sizeValueLabel.stringValue = "\(Int(round(sz))) pt"
             sizeCaption.textColor = .secondaryLabelColor

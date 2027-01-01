@@ -25,11 +25,46 @@ enum ShapeKind: Int, CaseIterable {
         }
     }
 
+    var storageKey: String {
+        switch self {
+        case .box: return "box"
+        case .circle: return "circle"
+        case .arrow: return "arrow"
+        }
+    }
+
     var symbolName: String {
         switch self {
         case .box: return "rectangle"
         case .circle: return "circle"
         case .arrow: return "arrow.up.right"
+        }
+    }
+
+    var defaultColor: NSColor {
+        switch self {
+        case .box:
+            return NSColor(srgbRed: 1.0, green: 0.88, blue: 0.15, alpha: 1.0) // Yellow
+        case .circle:
+            return NSColor(srgbRed: 0.95, green: 0.28, blue: 0.58, alpha: 1.0) // Pink
+        case .arrow:
+            return NSColor(srgbRed: 1.0, green: 0.55, blue: 0.0, alpha: 1.0) // Orange
+        }
+    }
+
+    var defaultSize: CGFloat {
+        switch self {
+        case .box: return 2
+        case .circle: return 2
+        case .arrow: return 3
+        }
+    }
+
+    var defaultHighlightFill: Bool {
+        switch self {
+        case .box: return true
+        case .circle: return true
+        case .arrow: return false
         }
     }
 }
@@ -44,8 +79,11 @@ enum Tool: Int, CaseIterable {
     case text
     case shape
     case eraser
+    case lasso
 
-    static let toolbarTools: [Tool] = [.highlight, .underline, .strike, .pen, .marker, .text, .shape, .eraser]
+    static let toolbarTools: [Tool] = [
+        .highlight, .underline, .strike, .pen, .marker, .text, .shape, .eraser, .lasso
+    ]
 
     var title: String {
         switch self {
@@ -58,6 +96,7 @@ enum Tool: Int, CaseIterable {
         case .text: return "Text"
         case .shape: return "Shape"
         case .eraser: return "Eraser"
+        case .lasso: return "Select Area"
         }
     }
 
@@ -79,6 +118,7 @@ enum Tool: Int, CaseIterable {
         case .text: return "text"
         case .shape: return "shape"
         case .eraser: return "eraser"
+        case .lasso: return "lasso"
         }
     }
 
@@ -93,12 +133,13 @@ enum Tool: Int, CaseIterable {
         case .text: return "textformat"
         case .shape: return "square.on.circle"
         case .eraser: return "eraser"
+        case .lasso: return "rectangle.dashed"
         }
     }
 
     var sizeRange: ClosedRange<CGFloat>? {
         switch self {
-        case .select, .highlight, .underline, .strike:
+        case .select, .highlight, .underline, .strike, .lasso:
             return nil
         case .pen:
             return 1...30
@@ -115,7 +156,7 @@ enum Tool: Int, CaseIterable {
 
     var usesColor: Bool {
         switch self {
-        case .select, .eraser:
+        case .select, .eraser, .lasso:
             return false
         case .highlight, .underline, .strike, .pen, .marker, .text, .shape:
             return true
@@ -124,22 +165,22 @@ enum Tool: Int, CaseIterable {
 
     var defaultColor: NSColor {
         switch self {
-        case .select, .eraser:
+        case .select, .eraser, .lasso:
             return .clear
         case .highlight, .marker, .shape:
-            return .systemYellow
+            return NSColor(srgbRed: 1.0, green: 0.88, blue: 0.15, alpha: 1.0)
         case .underline, .strike:
-            return .systemRed
+            return NSColor(srgbRed: 0.92, green: 0.20, blue: 0.18, alpha: 1.0)
         case .pen:
-            return .systemBlue
+            return NSColor(srgbRed: 0.10, green: 0.48, blue: 0.96, alpha: 1.0)
         case .text:
-            return .black
+            return NSColor(srgbRed: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
         }
     }
 
     var defaultSize: CGFloat {
         switch self {
-        case .select, .highlight, .underline, .strike:
+        case .select, .highlight, .underline, .strike, .lasso:
             return 0
         case .pen:
             return 3
@@ -176,6 +217,9 @@ final class ToolState {
     private let defaults = UserDefaults.standard
     private var colors: [Tool: NSColor] = [:]
     private var sizes: [Tool: CGFloat] = [:]
+    private var shapeColors: [ShapeKind: NSColor] = [:]
+    private var shapeSizes: [ShapeKind: CGFloat] = [:]
+    private var shapeHighlightFills: [ShapeKind: Bool] = [:]
     private var observerTokens: [(id: UUID, handler: () -> Void)] = []
 
     var tool: Tool = .select {
@@ -204,13 +248,10 @@ final class ToolState {
         }
     }
 
+    /// Reads/writes the highlight fill setting for the currently active `shapeKind`.
     var shapeHighlightFill: Bool {
-        didSet {
-            if shapeHighlightFill != oldValue {
-                defaults.set(shapeHighlightFill, forKey: "shapeHighlightFill")
-                notify()
-            }
-        }
+        get { highlightFill(forShape: shapeKind) }
+        set { setHighlightFill(newValue, forShape: shapeKind) }
     }
 
     private init() {
@@ -220,30 +261,82 @@ final class ToolState {
         let savedShape = defaults.object(forKey: "shapeKind") as? Int
         self.shapeKind = savedShape.flatMap(ShapeKind.init(rawValue:)) ?? .box
 
-        if defaults.object(forKey: "shapeHighlightFill") != nil {
-            self.shapeHighlightFill = defaults.bool(forKey: "shapeHighlightFill")
-        } else {
-            self.shapeHighlightFill = true
+        for t in Tool.allCases {
+            colors[t] = loadColor(forKey: "color.\(t.storageKey)") ?? t.defaultColor
+            sizes[t] = loadSize(forKey: "size.\(t.storageKey)") ?? t.defaultSize
         }
 
-        for t in Tool.allCases {
-            colors[t] = loadColor(for: t) ?? t.defaultColor
-            sizes[t] = loadSize(for: t) ?? t.defaultSize
+        for k in ShapeKind.allCases {
+            shapeColors[k] = loadColor(forKey: "color.shape.\(k.storageKey)") ?? k.defaultColor
+            shapeSizes[k] = loadSize(forKey: "size.shape.\(k.storageKey)") ?? k.defaultSize
+            let fillKey = "fill.shape.\(k.storageKey)"
+            if defaults.object(forKey: fillKey) != nil {
+                shapeHighlightFills[k] = defaults.bool(forKey: fillKey)
+            } else {
+                shapeHighlightFills[k] = k.defaultHighlightFill
+            }
         }
     }
 
+    // MARK: - Per-Shape Palette API
+
+    func color(forShape kind: ShapeKind) -> NSColor {
+        shapeColors[kind] ?? kind.defaultColor
+    }
+
+    func setColor(_ color: NSColor, forShape kind: ShapeKind) {
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        shapeColors[kind] = srgb
+        saveColor(srgb, forKey: "color.shape.\(kind.storageKey)")
+        notify()
+    }
+
+    func size(forShape kind: ShapeKind) -> CGFloat {
+        let raw = shapeSizes[kind] ?? kind.defaultSize
+        return min(max(raw, 0), 20)
+    }
+
+    func setSize(_ size: CGFloat, forShape kind: ShapeKind) {
+        let clamped = min(max(size, 0), 20)
+        shapeSizes[kind] = clamped
+        defaults.set(Double(clamped), forKey: "size.shape.\(kind.storageKey)")
+        notify()
+    }
+
+    func highlightFill(forShape kind: ShapeKind) -> Bool {
+        shapeHighlightFills[kind] ?? kind.defaultHighlightFill
+    }
+
+    func setHighlightFill(_ enabled: Bool, forShape kind: ShapeKind) {
+        shapeHighlightFills[kind] = enabled
+        defaults.set(enabled, forKey: "fill.shape.\(kind.storageKey)")
+        notify()
+    }
+
+    // MARK: - Tool Color & Size API (routes .shape to active shapeKind)
+
     func color(for t: Tool) -> NSColor {
-        colors[t] ?? t.defaultColor
+        if t == .shape {
+            return color(forShape: shapeKind)
+        }
+        return colors[t] ?? t.defaultColor
     }
 
     func setColor(_ color: NSColor, for t: Tool) {
+        if t == .shape {
+            setColor(color, forShape: shapeKind)
+            return
+        }
         let srgb = color.usingColorSpace(.sRGB) ?? color
         colors[t] = srgb
-        saveColor(srgb, for: t)
+        saveColor(srgb, forKey: "color.\(t.storageKey)")
         notify()
     }
 
     func size(for t: Tool) -> CGFloat {
+        if t == .shape {
+            return size(forShape: shapeKind)
+        }
         let raw = sizes[t] ?? t.defaultSize
         if let range = t.sizeRange {
             return min(max(raw, range.lowerBound), range.upperBound)
@@ -252,6 +345,10 @@ final class ToolState {
     }
 
     func setSize(_ size: CGFloat, for t: Tool) {
+        if t == .shape {
+            setSize(size, forShape: shapeKind)
+            return
+        }
         let clamped: CGFloat
         if let range = t.sizeRange {
             clamped = min(max(size, range.lowerBound), range.upperBound)
@@ -280,21 +377,20 @@ final class ToolState {
         }
     }
 
-    private func loadColor(for t: Tool) -> NSColor? {
-        guard let arr = defaults.array(forKey: "color.\(t.storageKey)") as? [Double], arr.count == 4 else {
+    private func loadColor(forKey key: String) -> NSColor? {
+        guard let arr = defaults.array(forKey: key) as? [Double], arr.count == 4 else {
             return nil
         }
         return NSColor(srgbRed: arr[0], green: arr[1], blue: arr[2], alpha: arr[3])
     }
 
-    private func saveColor(_ color: NSColor, for t: Tool) {
+    private func saveColor(_ color: NSColor, forKey key: String) {
         guard let c = color.usingColorSpace(.sRGB) else { return }
         let arr = [Double(c.redComponent), Double(c.greenComponent), Double(c.blueComponent), Double(c.alphaComponent)]
-        defaults.set(arr, forKey: "color.\(t.storageKey)")
+        defaults.set(arr, forKey: key)
     }
 
-    private func loadSize(for t: Tool) -> CGFloat? {
-        let key = "size.\(t.storageKey)"
+    private func loadSize(forKey key: String) -> CGFloat? {
         guard defaults.object(forKey: key) != nil else { return nil }
         return CGFloat(defaults.double(forKey: key))
     }

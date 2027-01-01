@@ -2,6 +2,8 @@ import AppKit
 import PDFKit
 
 enum AnnotationFactory {
+    static let opacityKey = PDFAnnotationKey(rawValue: "CA")
+
     static let erasableTypes: Set<String> = [
         "Ink",
         "Highlight",
@@ -12,6 +14,126 @@ enum AnnotationFactory {
         "Square",
         "Circle"
     ]
+
+    static let areaSelectableTypes: Set<String> = [
+        "Ink",
+        "FreeText",
+        "Square",
+        "Circle"
+    ]
+
+    static func relativeLuminance(_ color: NSColor) -> CGFloat {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        return 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
+    }
+
+    static func highlightOpacity(for color: NSColor) -> CGFloat {
+        let l = relativeLuminance(color)
+        if l >= 0.65 { return 1.0 }
+        if l >= 0.42 { return 0.85 }
+        if l >= 0.22 { return 0.68 }
+        return 0.48
+    }
+
+    static func markerOpacity(for color: NSColor) -> CGFloat {
+        let l = relativeLuminance(color)
+        if l >= 0.65 { return 0.78 }
+        if l >= 0.42 { return 0.65 }
+        if l >= 0.22 { return 0.55 }
+        return 0.42
+    }
+
+    static func shapeHighlightOpacity(for color: NSColor) -> CGFloat {
+        let l = relativeLuminance(color)
+        if l >= 0.65 { return 0.82 }
+        if l >= 0.42 { return 0.68 }
+        if l >= 0.22 { return 0.58 }
+        return 0.45
+    }
+
+    static func freeTextFont(size: CGFloat) -> NSFont {
+        NSFont(name: "Helvetica", size: size) ?? NSFont.systemFont(ofSize: size)
+    }
+
+    static func isAreaSelectable(_ annotation: PDFAnnotation) -> Bool {
+        guard let t = annotation.type else { return false }
+        return areaSelectableTypes.contains(t)
+    }
+
+    /// Moves an annotation cleanly by `delta` in page space while keeping `/InkList` and `paths` synchronized
+    /// and clearing stale `/AP` streams so PDFKit regenerates crisp vector appearances everywhere.
+    static func moveAnnotation(_ annotation: PDFAnnotation, by delta: CGPoint) {
+        annotation.removeValue(forAnnotationKey: .appearanceDictionary)
+        if annotation.type == "Ink", let existingPaths = annotation.paths, !existingPaths.isEmpty {
+            let copied = existingPaths.compactMap { $0.copy() as? NSBezierPath }
+            for old in existingPaths {
+                annotation.remove(old)
+            }
+            annotation.bounds = annotation.bounds.offsetBy(dx: delta.x, dy: delta.y)
+            for path in copied {
+                annotation.add(path)
+            }
+        } else {
+            annotation.bounds = annotation.bounds.offsetBy(dx: delta.x, dy: delta.y)
+        }
+    }
+
+    static func intersects(_ annotation: PDFAnnotation, rect: CGRect) -> Bool {
+        guard annotation.bounds.intersects(rect) else { return false }
+        if annotation.type == "Ink", let paths = annotation.paths, !paths.isEmpty {
+            let origin = annotation.bounds.origin
+            let pad = max(2.0, (annotation.border?.lineWidth ?? 1.0) * 0.5)
+            let expanded = rect.insetBy(dx: -pad, dy: -pad)
+            for path in paths {
+                let pts = extractPoints(from: path).map {
+                    CGPoint(x: $0.x + origin.x, y: $0.y + origin.y)
+                }
+                for pt in pts where expanded.contains(pt) {
+                    return true
+                }
+                if pts.count >= 2 {
+                    for i in 0..<(pts.count - 1) {
+                        if segmentIntersectsRect(a: pts[i], b: pts[i + 1], rect: expanded) {
+                            return true
+                        }
+                    }
+                }
+            }
+            return false
+        }
+        return true
+    }
+
+    private static func segmentIntersectsRect(a: CGPoint, b: CGPoint, rect: CGRect) -> Bool {
+        // Exact Liang-Barsky parametric clipping against axis-aligned rect
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        var t0: CGFloat = 0.0
+        var t1: CGFloat = 1.0
+
+        let checks: [(p: CGFloat, q: CGFloat)] = [
+            (-dx, a.x - rect.minX),
+            ( dx, rect.maxX - a.x),
+            (-dy, a.y - rect.minY),
+            ( dy, rect.maxY - a.y)
+        ]
+
+        for (p, q) in checks {
+            if p == 0 {
+                if q < 0 { return false }
+            } else {
+                let r = q / p
+                if p < 0 {
+                    if r > t1 { return false }
+                    if r > t0 { t0 = r }
+                } else {
+                    if r < t0 { return false }
+                    if r < t1 { t1 = r }
+                }
+            }
+        }
+        return t0 <= t1
+    }
 
     static func smoothInkPoints(_ raw: [CGPoint]) -> [CGPoint] {
         guard !raw.isEmpty else { return [] }
@@ -127,16 +249,28 @@ enum AnnotationFactory {
         let border = PDFBorder()
         border.lineWidth = width
         annotation.border = border
-        annotation.color = color
+        let srgb = color.usingColorSpace(.sRGB) ?? color
         if let tag = tag {
             annotation.setValue(tag, forAnnotationKey: MacPDFAnnotationTag.nameKey)
+            if tag.hasPrefix(MacPDFAnnotationTag.highlightMarkerPrefix) {
+                let op = (srgb.alphaComponent < 0.99) ? srgb.alphaComponent : markerOpacity(for: srgb)
+                annotation.color = srgb.withAlphaComponent(op)
+            } else {
+                annotation.color = srgb
+            }
+        } else {
+            annotation.color = srgb
         }
+        annotation.shouldDisplay = true
+        annotation.shouldPrint = true
         return annotation
     }
 
     static func markup(rects: [CGRect], on page: PDFPage, type: PDFAnnotationSubtype, color: NSColor) -> [(PDFPage, PDFAnnotation)] {
         var results: [(PDFPage, PDFAnnotation)] = []
-        let effectiveColor = (type == .highlight) ? color.withAlphaComponent(0.65) : color.withAlphaComponent(1.0)
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        let hlOpacity = highlightOpacity(for: srgb)
+        let effectiveColor = (type == .highlight) ? srgb.withAlphaComponent(hlOpacity) : srgb.withAlphaComponent(1.0)
         for r in rects {
             guard !r.isEmpty, r.width >= 1.0, r.height >= 1.0 else { continue }
             let annotation = PDFAnnotation(bounds: r, forType: type, withProperties: nil)
@@ -147,6 +281,8 @@ enum AnnotationFactory {
                 NSValue(point: NSPoint(x: 0, y: 0)),
                 NSValue(point: NSPoint(x: r.width, y: 0))
             ]
+            annotation.shouldDisplay = true
+            annotation.shouldPrint = true
             results.append((page, annotation))
         }
         return results
@@ -173,17 +309,21 @@ enum AnnotationFactory {
         border.lineWidth = lw
         annotation.border = border
 
+        let srgb = color.usingColorSpace(.sRGB) ?? color
         if highlightFill {
-            annotation.color = color.withAlphaComponent(0.95)
-            annotation.interiorColor = color.withAlphaComponent(0.55)
+            let op = shapeHighlightOpacity(for: srgb)
+            annotation.color = srgb.withAlphaComponent(0.95)
+            annotation.interiorColor = srgb.withAlphaComponent(op)
             let prefix = (kind == .circle) ? MacPDFAnnotationTag.highlightCirclePrefix : MacPDFAnnotationTag.highlightBoxPrefix
             annotation.setValue("\(prefix)\(UUID().uuidString)", forAnnotationKey: MacPDFAnnotationTag.nameKey)
         } else {
-            annotation.color = color.withAlphaComponent(1.0)
+            annotation.color = srgb.withAlphaComponent(1.0)
             annotation.interiorColor = .clear
             let prefix = (kind == .circle) ? MacPDFAnnotationTag.outlineCirclePrefix : MacPDFAnnotationTag.outlineBoxPrefix
             annotation.setValue("\(prefix)\(UUID().uuidString)", forAnnotationKey: MacPDFAnnotationTag.nameKey)
         }
+        annotation.shouldDisplay = true
+        annotation.shouldPrint = true
         return annotation
     }
 
@@ -330,8 +470,11 @@ enum AnnotationFactory {
         let border = PDFBorder()
         border.lineWidth = lw
         annotation.border = border
-        annotation.color = color.withAlphaComponent(1.0)
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        annotation.color = srgb.withAlphaComponent(1.0)
         annotation.setValue("\(MacPDFAnnotationTag.arrowPrefix)\(UUID().uuidString)", forAnnotationKey: MacPDFAnnotationTag.nameKey)
+        annotation.shouldDisplay = true
+        annotation.shouldPrint = true
         return annotation
     }
 
@@ -410,7 +553,7 @@ enum AnnotationFactory {
     }
 
     static func measureFreeTextBounds(text: String, fontSize: CGFloat, topLeft: CGPoint) -> CGRect {
-        let font = NSFont.systemFont(ofSize: fontSize)
+        let font = freeTextFont(size: fontSize)
         let attr = NSAttributedString(string: text, attributes: [.font: font])
         let rect = attr.boundingRect(
             with: NSSize(width: 400, height: 10000),
@@ -430,13 +573,15 @@ enum AnnotationFactory {
         let bounds = measureFreeTextBounds(text: text, fontSize: fontSize, topLeft: topLeft)
         let annotation = PDFAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
         annotation.contents = text
-        annotation.font = NSFont.systemFont(ofSize: fontSize)
-        annotation.fontColor = color
+        annotation.font = freeTextFont(size: fontSize)
+        annotation.fontColor = color.usingColorSpace(.sRGB) ?? color
         annotation.color = .clear
         let border = PDFBorder()
         border.lineWidth = 0
         annotation.border = border
         annotation.alignment = .left
+        annotation.shouldDisplay = true
+        annotation.shouldPrint = true
         return annotation
     }
 

@@ -179,7 +179,7 @@ final class ImageTextOCR {
         guard displayBounds.width > 1, displayBounds.height > 1 else { return [] }
 
         let maxDim = max(displayBounds.width, displayBounds.height)
-        let scale = min(2200.0 / maxDim, max(2.0, 1400.0 / maxDim))
+        let scale = min(1800.0 / maxDim, max(1.8, 1200.0 / maxDim))
         let pxW = max(1, Int(round(displayBounds.width * scale)))
         let pxH = max(1, Int(round(displayBounds.height * scale)))
 

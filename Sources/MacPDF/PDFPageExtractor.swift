@@ -6,6 +6,7 @@ enum PDFPageExtractor {
     /// without mutating or reparenting pages in `source`.
     static func extract(pages indices: [Int], from source: PDFDocument) -> PDFDocument? {
         guard !source.isLocked else { return nil }
+        PDFSavePipeline.prepareAnnotationsForSave(in: source)
         let valid = Array(Set(indices))
             .filter { $0 >= 0 && $0 < source.pageCount }
             .sorted()
@@ -33,6 +34,19 @@ enum PDFPageExtractor {
             }
         }
         return out.pageCount > 0 ? out : nil
+    }
+
+    /// Writes a PDFDocument to disk using the universal cross-viewer sanitizer.
+    static func write(_ document: PDFDocument, to url: URL) -> Bool {
+        guard let data = PDFSavePipeline.serialize(document, flattened: false) else {
+            return false
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Formats 0-based page indices as 1-based range strings such as "1-3, 5, 8-10".

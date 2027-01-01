@@ -31,6 +31,16 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        for doc in NSDocumentController.shared.documents {
+            guard let pdfDoc = doc as? PDFDoc else { continue }
+            for wc in pdfDoc.windowControllers {
+                (wc as? DocumentWindowController)?.annotatingPDFView.commitPendingEditsBeforeClose()
+            }
+            pdfDoc.flushAutosaveImmediately()
+        }
+    }
+
     private func buildMainMenu() {
         let mainMenu = NSMenu()
 
@@ -71,6 +81,13 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         )
         extractItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(extractItem)
+        let flattenItem = NSMenuItem(
+            title: "Export Flattened PDF (For Sharing)…",
+            action: #selector(DocumentWindowController.exportFlattenedPDFAction(_:)),
+            keyEquivalent: "e"
+        )
+        flattenItem.keyEquivalentModifierMask = [.command, .shift, .option]
+        fileMenu.addItem(flattenItem)
         fileMenu.addItem(.separator())
         fileMenu.addItem(withTitle: "Print…", action: #selector(NSDocument.printDocument(_:)), keyEquivalent: "p")
 

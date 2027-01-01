@@ -814,26 +814,46 @@ private final class PageGridView: NSView, NSMenuItemValidation {
                 return
             }
 
-            let index = self.pendingThumbnailIndices.removeFirst()
-            self.pendingThumbnailSet.remove(index)
+            // Prioritize currently visible thumbnails and drop excessive offscreen queue entries
+            let visibleRect = self.enclosingScrollView?.documentVisibleRect ?? self.bounds
+            if self.pendingThumbnailIndices.count > 24 {
+                let kept = self.pendingThumbnailIndices.filter { idx in
+                    idx < self.itemRects.count && self.itemRects[idx].intersects(visibleRect.insetBy(dx: 0, dy: -240))
+                }
+                if !kept.isEmpty {
+                    self.pendingThumbnailIndices = kept
+                    self.pendingThumbnailSet = Set(kept)
+                }
+            }
 
-            if let page = doc.page(at: index) {
-                let targetPixelWidth = round(self.cardWidth * 2.0)
-                let key = NSNumber(value: index)
-                let cachedW = self.thumbnailCache.object(forKey: key)?.pixelWidth ?? 0
-                if cachedW < targetPixelWidth * 0.78 {
-                    let pageSize = self.effectivePageSize(page)
-                    let aspect = min(5.0, max(0.2, pageSize.height / max(1, pageSize.width)))
-                    let thumbSize = NSSize(width: targetPixelWidth, height: round(targetPixelWidth * aspect))
-                    let image = page.thumbnail(of: thumbSize, for: .cropBox)
-                    self.thumbnailCache.setObject(
-                        CachedThumbnail(image: image, pixelWidth: targetPixelWidth),
-                        forKey: key
-                    )
-                    if index < self.itemRects.count {
-                        self.setNeedsDisplay(self.itemRects[index])
-                    } else {
-                        self.needsDisplay = true
+            let batchSize = 2
+            var rendered = 0
+            while rendered < batchSize && !self.pendingThumbnailIndices.isEmpty {
+                let pickPos = self.pendingThumbnailIndices.firstIndex { idx in
+                    idx < self.itemRects.count && self.itemRects[idx].intersects(visibleRect)
+                } ?? 0
+                let index = self.pendingThumbnailIndices.remove(at: pickPos)
+                self.pendingThumbnailSet.remove(index)
+
+                if let page = doc.page(at: index) {
+                    let targetPixelWidth = round(self.cardWidth * 2.0)
+                    let key = NSNumber(value: index)
+                    let cachedW = self.thumbnailCache.object(forKey: key)?.pixelWidth ?? 0
+                    if cachedW < targetPixelWidth * 0.78 {
+                        let pageSize = self.effectivePageSize(page)
+                        let aspect = min(5.0, max(0.2, pageSize.height / max(1, pageSize.width)))
+                        let thumbSize = NSSize(width: targetPixelWidth, height: round(targetPixelWidth * aspect))
+                        let image = page.thumbnail(of: thumbSize, for: .cropBox)
+                        self.thumbnailCache.setObject(
+                            CachedThumbnail(image: image, pixelWidth: targetPixelWidth),
+                            forKey: key
+                        )
+                        if index < self.itemRects.count {
+                            self.setNeedsDisplay(self.itemRects[index])
+                        } else {
+                            self.needsDisplay = true
+                        }
+                        rendered += 1
                     }
                 }
             }
