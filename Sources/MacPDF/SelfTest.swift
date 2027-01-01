@@ -645,6 +645,66 @@ enum SelfTest {
             }
         }
 
+        // 11. v2.2 regression checks: medium highlight opacity & fast 5-type extraction non-mutation
+        do {
+            let yellow = NSColor(srgbRed: 1.0, green: 0.88, blue: 0.15, alpha: 1.0)
+            let cyan = NSColor(srgbRed: 0.12, green: 0.72, blue: 0.88, alpha: 1.0)
+            let red = NSColor(srgbRed: 0.92, green: 0.20, blue: 0.18, alpha: 1.0)
+            let mediumRange: ClosedRange<CGFloat> = 0.25...0.65
+            let opacityPairs: [(String, CGFloat)] = [
+                ("highlightOpacity(yellow)", AnnotationFactory.highlightOpacity(for: yellow)),
+                ("highlightOpacity(cyan)", AnnotationFactory.highlightOpacity(for: cyan)),
+                ("highlightOpacity(red)", AnnotationFactory.highlightOpacity(for: red)),
+                ("markerOpacity(yellow)", AnnotationFactory.markerOpacity(for: yellow)),
+                ("markerOpacity(cyan)", AnnotationFactory.markerOpacity(for: cyan)),
+                ("markerOpacity(red)", AnnotationFactory.markerOpacity(for: red)),
+                ("shapeHighlightOpacity(yellow)", AnnotationFactory.shapeHighlightOpacity(for: yellow)),
+                ("shapeHighlightOpacity(cyan)", AnnotationFactory.shapeHighlightOpacity(for: cyan)),
+                ("shapeHighlightOpacity(red)", AnnotationFactory.shapeHighlightOpacity(for: red))
+            ]
+            let allMedium = opacityPairs.allSatisfy { mediumRange.contains($0.1) && $0.1 < 0.99 }
+            let summary = opacityPairs.map { "\($0.0)=\(String(format: "%.2f", $0.1))" }.joined(separator: ", ")
+            check(allMedium, "v2.2 medium highlight/marker/shape opacity range 0.25...0.65 (\(summary))")
+        }
+
+        do {
+            if let srcDoc = PDFDocument(url: sampleURL), let sp0 = srcDoc.page(at: 0) {
+                srcDoc.delegate = PDFDocAnnotationDelegate.shared
+                if let sel = srcDoc.findString("highlight", withOptions: []).first {
+                    for (pg, a) in AnnotationFactory.markup(selection: sel, type: .highlight, color: .systemYellow) {
+                        pg.addAnnotation(a)
+                    }
+                }
+                sp0.addAnnotation(AnnotationFactory.freeText("Extract 5-Type Note", at: CGPoint(x: 90, y: 540), fontSize: 16, color: .black))
+                if let ink = AnnotationFactory.ink(points: [CGPoint(x: 80, y: 490), CGPoint(x: 180, y: 500)], width: 4, color: .systemRed) {
+                    sp0.addAnnotation(ink)
+                }
+                sp0.addAnnotation(AnnotationFactory.shape(kind: .box, bounds: CGRect(x: 70, y: 390, width: 130, height: 45), borderWidth: 2, color: .systemYellow, highlightFill: true))
+                if let arrow = AnnotationFactory.curvedArrow(points: [CGPoint(x: 240, y: 390), CGPoint(x: 300, y: 430), CGPoint(x: 360, y: 395)], width: 3, color: .systemOrange) {
+                    sp0.addAnnotation(arrow)
+                }
+
+                let ext5 = PDFPageExtractor.extract(pages: [0], from: srcDoc)
+                let nonMutated = (srcDoc.page(at: 0)?.document === srcDoc) && (srcDoc.pageCount == 2)
+                check(nonMutated, "v2.2 fast extract does not mutate or reparent source page")
+                if let ep0 = ext5?.page(at: 0) {
+                    let hasHL = ep0.annotations.contains { $0.type == "Highlight" }
+                    let hasFT = ep0.annotations.contains { $0 is CrispFreeTextAnnotation && $0.contents == "Extract 5-Type Note" }
+                    let hasInk = ep0.annotations.contains { $0.type == "Ink" && !MacPDFAnnotationTag.isArrow($0) }
+                    let hasShape = ep0.annotations.contains { $0 is MultiplyShapeAnnotation }
+                    let hasArrow = ep0.annotations.contains { $0 is CurvedArrowAnnotation }
+                    check(
+                        hasHL && hasFT && hasInk && hasShape && hasArrow,
+                        "v2.2 fast extract preserves all 5 annotation types (HL=\(hasHL), FT=\(hasFT), Ink=\(hasInk), Shape=\(hasShape), Arrow=\(hasArrow))"
+                    )
+                } else {
+                    check(false, "v2.2 fast extract returned 0 pages")
+                }
+            } else {
+                check(false, "v2.2 fast extract failed to open sample.pdf")
+            }
+        }
+
         return passed ? 0 : 1
     }
 
@@ -920,10 +980,25 @@ enum SelfTest {
         let noteClickPt = CGPoint(x: 310, y: pageBounds.height - 320)
         sendClick(atPagePoint: noteClickPt)
         check(pdfView.activeInlineEditorForTest != nil, "clicking with Text tool opens transparent inline text box")
+        var preCommitTopLeft: CGPoint?
+        var preCommitFontSize: CGFloat?
         if let editor = pdfView.activeInlineEditorForTest {
             check(!editor.drawsBackground, "inline text box is transparent")
             editor.string = "Review Bayes formula!"
             editor.didChangeText()
+            let scale = pdfView.scaleFactor
+            let expectedInsetX = AnnotationFactory.freeTextInsetX * scale
+            check(editor.font?.fontName == "Helvetica", "inline editor font is Helvetica (got \(editor.font?.fontName ?? "nil"))")
+            check(editor.textContainer?.lineFragmentPadding == 0, "inline editor lineFragmentPadding is 0 (got \(editor.textContainer?.lineFragmentPadding ?? -1))")
+            check(
+                abs(editor.textContainerInset.width - expectedInsetX) < 0.5,
+                "inline editor textContainerInset.width matches freeTextInsetX*scale (\(editor.textContainerInset.width) vs \(expectedInsetX))"
+            )
+            if let overlay = editor.superview {
+                let topLeftInPDFView = pdfView.convert(NSPoint(x: editor.frame.minX, y: editor.frame.maxY), from: overlay)
+                preCommitTopLeft = pdfView.convert(topLeftInPDFView, to: page0)
+                preCommitFontSize = (editor.font?.pointSize ?? 0) / scale
+            }
             sendReturnKey(to: editor)
         }
         check(pdfView.activeInlineEditorForTest == nil, "pressing Return commits and closes inline text box")
@@ -932,6 +1007,21 @@ enum SelfTest {
             return 1
         }
         check(noteAnn.contents == "Review Bayes formula!", "inline editor saved exact FreeText 'Review Bayes formula!'")
+        check(noteAnn is CrispFreeTextAnnotation, "committed FreeText is CrispFreeTextAnnotation")
+        if let preTL = preCommitTopLeft, let preFS = preCommitFontSize {
+            let postTL = CGPoint(x: noteAnn.bounds.minX, y: noteAnn.bounds.maxY)
+            let postFS = noteAnn.font?.pointSize ?? 0
+            check(
+                abs(postTL.x - preTL.x) < 0.5 && abs(postTL.y - preTL.y) < 0.5,
+                "committed CrispFreeTextAnnotation preserves exact topLeft within 0.5pt (pre=\(preTL), post=\(postTL))"
+            )
+            check(
+                abs(postFS - preFS) < 0.5,
+                "committed CrispFreeTextAnnotation preserves exact fontSize within 0.5pt (pre=\(preFS), post=\(postFS))"
+            )
+        } else {
+            check(false, "captured pre-commit inline editor topLeft/fontSize")
+        }
 
         // Edit existing inline note by clicking it
         sendClick(atPagePoint: CGPoint(x: noteAnn.bounds.midX, y: noteAnn.bounds.midY))

@@ -2,12 +2,21 @@
 
 A fast, lightweight, native macOS PDF reader and annotator for Apple Silicon — clean, simple, watermark-free, and built for 100% cross-viewer compatibility across Preview, iPhone, Android, Chrome, and WhatsApp.
 
+## What's New in v2.2
+
+- **Golden Gate macOS UI Theme**: Refreshed light and dark mode chrome with a warm International Orange / Golden Amber palette, frosted glass floating pill toolbar capsules, and a cohesive warm neutral reader canvas.
+- **Eaten Papaya App Icon**: New minimalist 2D eaten papaya app icon styled to match the Golden Gate aesthetic.
+- **Self-Harmonized Color Panel**: Redesigned circular swatch pills with a matching outer ring and luminance-adaptive center dot (fixing the clashing blue selection ring) plus a sleek circular custom color picker button.
+- **Medium Highlight Opacity**: Recalibrated Highlight, Marker, and Shape Highlight Fill opacities to a softer, medium Apple-Preview-like balance while keeping black text crisp via Multiply blending.
+- **Pixel-Locked Inline Text Editing**: Inline text editor now shares exact Helvetica font, zero line-fragment padding, and PDF-space insets with `CrispFreeTextAnnotation` and baked vector rendering so notes never shift or resize on Return.
+- **10x Faster Page Grid & O(selected) Extraction**: Instant Save panel opening for page extraction, O(selected) `CGPDFDocument`-backed extraction with non-mutating annotation preservation, and parallel Golden Gate thumbnail rendering with fingerprint cache validation in the Page Grid.
+
 ## Features
 
 - **Dual-Layer Universal Saving (Visible Everywhere, Still Editable)**: Every normal Save and Autosave bakes all highlights, underlines, strikethroughs, pen strokes, marker strokes, text notes, boxes, circles, and curved arrows directly into each page's vector `/Contents` stream using a non-isolated `/BM /Multiply` Form XObject (`/MacPDFOv`) so they stay 100% visible even in mobile **File Managers** (`draw_annots=False`), WhatsApp, iOS Files, Preview, and Chrome — while storing a tiny reversible `/MacPDFState` layer so reopening the PDF in MacPDF restores every mark as 100% live, editable, movable, resizable, and erasable.
 - **Export Flattened PDF (For Sharing) (`⌥⇧⌘E`)**: One-click option to bake all annotations into pure page vector content without any editable `/MacPDFState` metadata for permanent, compact sharing.
 - **Automatic Save**: Changes automatically save to disk ~0.8 seconds after editing (plus on app switch, window close, and quit) while preserving full `⌘Z` / `⇧⌘Z` Undo/Redo and showing a subtle `Saving…` / `Saved` indicator in the toolbar.
-- **Vivid, Non-Fading Highlights**: Perceptual sRGB opacity calibration with Multiply blending keeps Yellow, Cyan, Pink, Orange, and Green highlights rich and crisp both live and after saving — never washed out, and never covering the black text underneath.
+- **Balanced Medium Highlights**: Perceptual sRGB medium-opacity calibration with Multiply blending keeps Yellow, Cyan, Pink, Orange, and Green highlights clear, pleasant, and crisp both live and after saving — never harsh, never washed out, and never covering the black text underneath.
 - **Multi-Tab Reading**: Open multiple PDFs in native macOS tabs (`⌘T` or `+` in the tab bar) with a collapsible thumbnail sidebar (`⌥⌘S`).
 - **Page Grid & Extract Pages (`⌥⌘G` / `⇧⌘E`)**: Switch to a zoomable grid overview of all pages (slider, pinch, or `⌘`/`⌥`+Scroll), select pages by clicking, `Shift`-clicking ranges, dragging a marquee box, or `⌘A`, double-click to jump to a page, and extract selected pages into a new watermark-free PDF (preserving all annotations and highlights, with optional new-tab open).
 - **Default Mouse Mode**: Always starts in standard Mouse/Select mode. Click any tool to use it; click it again (or press `Esc`) to return to Mouse mode. You can also directly grab, move, resize, or double-click text notes, shapes, and ink strokes right from Mouse mode!
