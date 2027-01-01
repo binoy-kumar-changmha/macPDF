@@ -487,9 +487,9 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
                 }
 
                 if shouldOpenAfter {
-                    NSDocumentController.shared.openDocument(withContentsOf: destURL, display: true) { newDoc, _, _ in
+                    NSDocumentController.shared.openDocument(withContentsOf: destURL, display: true) { [weak self] newDoc, _, _ in
                         if newDoc != nil {
-                            self.setPageOverviewVisible(false)
+                            self?.setPageOverviewVisible(false)
                         }
                     }
                 }

@@ -895,7 +895,28 @@ final class ToolBarView: NSVisualEffectView {
         }
         if Self.activeColorPanelOwner === self {
             Self.activeColorPanelOwner = nil
+            if Thread.isMainThread {
+                let panel = NSColorPanel.shared
+                panel.setTarget(nil)
+                panel.setAction(nil)
+            }
         }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            detachColorPanelIfOwned()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    private func detachColorPanelIfOwned() {
+        guard Self.activeColorPanelOwner === self else { return }
+        Self.activeColorPanelOwner = nil
+        let panel = NSColorPanel.shared
+        panel.setTarget(nil)
+        panel.setAction(nil)
+        rainbowButton.isPanelVisible = false
     }
 
     override var intrinsicContentSize: NSSize {
