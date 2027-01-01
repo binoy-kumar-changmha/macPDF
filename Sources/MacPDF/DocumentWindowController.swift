@@ -2,13 +2,19 @@ import AppKit
 import PDFKit
 import UniformTypeIdentifiers
 
+final class GoldenGateSplitView: NSSplitView {
+    override var dividerThickness: CGFloat { 1.0 }
+    override var dividerColor: NSColor { GoldenGateTheme.hairline }
+}
+
 final class DocumentWindowController: NSWindowController, NSMenuItemValidation, NSWindowDelegate {
     private let toolbarView = ToolBarView()
-    private let splitView = NSSplitView()
+    private let splitView = GoldenGateSplitView()
     private let thumbnailView = PDFThumbnailView()
     private let pdfView = AnnotatingPDFView()
     private let pageOverviewView = PageOverviewView()
     private(set) var isPageOverviewVisible = false
+    private var isExtractingPages = false
 
     private var toolObserverId: UUID?
     private var pageObserver: NSObjectProtocol?
@@ -23,12 +29,14 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
 
     init() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 820),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        window.minSize = NSSize(width: 1120, height: 500)
+        window.minSize = NSSize(width: 1140, height: 500)
+        window.titlebarAppearsTransparent = false
+        window.backgroundColor = GoldenGateTheme.canvasBackground
         window.center()
         window.setFrameAutosaveName("MacPDFWindow")
         window.tabbingMode = .preferred
@@ -102,15 +110,15 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
             pageOverviewView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
         ])
 
-        thumbnailView.frame = NSRect(x: 0, y: 0, width: 160, height: 800)
+        thumbnailView.frame = NSRect(x: 0, y: 0, width: 168, height: 820)
         thumbnailView.translatesAutoresizingMaskIntoConstraints = false
-        thumbnailView.thumbnailSize = NSSize(width: 110, height: 140)
-        thumbnailView.backgroundColor = .windowBackgroundColor
+        thumbnailView.thumbnailSize = NSSize(width: 114, height: 146)
+        thumbnailView.backgroundColor = GoldenGateTheme.sidebarBackground
         thumbnailView.pdfView = pdfView
 
         let thumbMin = thumbnailView.widthAnchor.constraint(greaterThanOrEqualToConstant: 140)
         let thumbMax = thumbnailView.widthAnchor.constraint(lessThanOrEqualToConstant: 240)
-        let thumbPref = thumbnailView.widthAnchor.constraint(equalToConstant: 160)
+        let thumbPref = thumbnailView.widthAnchor.constraint(equalToConstant: 168)
         thumbPref.priority = .defaultHigh
         NSLayoutConstraint.activate([thumbMin, thumbMax, thumbPref])
 
@@ -119,7 +127,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         pdfView.maxScaleFactor = 10.0
         pdfView.displayMode = .singlePageContinuous
         pdfView.displaysPageBreaks = true
-        pdfView.backgroundColor = .underPageBackgroundColor
+        pdfView.backgroundColor = GoldenGateTheme.canvasBackground
 
         splitView.addArrangedSubview(thumbnailView)
         splitView.addArrangedSubview(pdfView)
@@ -391,10 +399,14 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
     }
 
     private func presentExtractSavePanel(for indices: [Int]) {
-        guard let window, let sourceDoc = pdfView.document, !sourceDoc.isLocked else { return }
+        guard !isExtractingPages,
+              let window,
+              let sourceDoc = pdfView.document,
+              !sourceDoc.isLocked,
+              !indices.isEmpty else { return }
         pdfView.commitPendingEditsBeforeClose()
-        guard let extracted = PDFPageExtractor.extract(pages: indices, from: sourceDoc) else { return }
 
+        // Open NSSavePanel immediately with ZERO pre-extraction delay.
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         panel.canCreateDirectories = true
@@ -422,7 +434,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
 
         let currentDocURL = (document as? PDFDoc)?.fileURL?.standardizedFileURL
         panel.beginSheetModal(for: window) { [weak self, weak window] response in
-            guard response == .OK, let destURL = panel.url else { return }
+            guard let self, response == .OK, let destURL = panel.url else { return }
             if let currentDocURL, destURL.standardizedFileURL == currentDocURL {
                 let alert = NSAlert()
                 alert.alertStyle = .warning
@@ -435,23 +447,50 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
                 }
                 return
             }
-            if !PDFPageExtractor.write(extracted, to: destURL) {
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = "Could not save extracted PDF"
-                alert.informativeText = "MacPDF was unable to write to \"\(destURL.lastPathComponent)\"."
-                if let window {
-                    alert.beginSheetModal(for: window)
-                } else {
-                    alert.runModal()
-                }
-                return
-            }
 
-            if openCheck.state == .on {
-                NSDocumentController.shared.openDocument(withContentsOf: destURL, display: true) { newDoc, _, _ in
-                    if newDoc != nil {
-                        self?.setPageOverviewVisible(false)
+            let shouldOpenAfter = (openCheck.state == .on)
+            self.isExtractingPages = true
+            self.toolbarView.setExtractInProgress(true)
+
+            // Defer extraction & write by one runloop tick so the Save sheet dismisses cleanly first.
+            DispatchQueue.main.async { [weak self, weak window] in
+                guard let self else { return }
+                defer {
+                    self.isExtractingPages = false
+                    self.toolbarView.setExtractInProgress(false)
+                }
+
+                guard let extracted = PDFPageExtractor.extract(pages: indices, from: sourceDoc) else {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Could not extract pages"
+                    alert.informativeText = "MacPDF was unable to extract the selected pages."
+                    if let window {
+                        alert.beginSheetModal(for: window)
+                    } else {
+                        alert.runModal()
+                    }
+                    return
+                }
+
+                if !PDFPageExtractor.write(extracted, to: destURL) {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Could not save extracted PDF"
+                    alert.informativeText = "MacPDF was unable to write to \"\(destURL.lastPathComponent)\"."
+                    if let window {
+                        alert.beginSheetModal(for: window)
+                    } else {
+                        alert.runModal()
+                    }
+                    return
+                }
+
+                if shouldOpenAfter {
+                    NSDocumentController.shared.openDocument(withContentsOf: destURL, display: true) { newDoc, _, _ in
+                        if newDoc != nil {
+                            self.setPageOverviewVisible(false)
+                        }
                     }
                 }
             }
