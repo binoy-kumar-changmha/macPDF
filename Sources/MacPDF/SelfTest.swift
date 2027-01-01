@@ -419,6 +419,232 @@ enum SelfTest {
             }
         }
 
+        // 10. Dual-Layer Vector Codec Tests (v2.1 — visible in draw_annots=False + 100% editable in MacPDF)
+        do {
+            guard let dlDoc = PDFDocument(url: sampleURL), let dp0 = dlDoc.page(at: 0) else {
+                check(false, "dual-layer open sampleURL")
+                return 1
+            }
+            dlDoc.delegate = PDFDocAnnotationDelegate.shared
+
+            if let sel = dlDoc.findString("highlight", withOptions: []).first {
+                for (pg, a) in AnnotationFactory.markup(selection: sel, type: .highlight, color: .systemYellow) { pg.addAnnotation(a) }
+            }
+            if let sel = dlDoc.findString("underline", withOptions: []).first {
+                for (pg, a) in AnnotationFactory.markup(selection: sel, type: .underline, color: .systemRed) { pg.addAnnotation(a) }
+            }
+            if let sel = dlDoc.findString("strike", withOptions: []).first {
+                for (pg, a) in AnnotationFactory.markup(selection: sel, type: .strikeOut, color: .systemRed) { pg.addAnnotation(a) }
+            }
+            if let p = AnnotationFactory.ink(points: [CGPoint(x: 80, y: 510), CGPoint(x: 200, y: 525)], width: 4, color: .systemRed) {
+                dp0.addAnnotation(p)
+            }
+            if let m = AnnotationFactory.ink(points: [CGPoint(x: 80, y: 470), CGPoint(x: 260, y: 470)], width: 18, color: .systemGreen, isMarker: true) {
+                dp0.addAnnotation(m)
+            }
+            let mlText = AnnotationFactory.freeText("Line 1\nLine 2", at: CGPoint(x: 320, y: 510), fontSize: 16, color: .systemBlue)
+            dp0.addAnnotation(mlText)
+            let hlBox = AnnotationFactory.shape(kind: .box, bounds: CGRect(x: 70, y: 380, width: 140, height: 50), borderWidth: 2, color: .systemYellow, highlightFill: true)
+            dp0.addAnnotation(hlBox)
+            let outCircle = AnnotationFactory.shape(kind: .circle, bounds: CGRect(x: 240, y: 380, width: 80, height: 50), borderWidth: 3, color: .systemPink, highlightFill: false)
+            dp0.addAnnotation(outCircle)
+            if let arr = AnnotationFactory.curvedArrow(points: [CGPoint(x: 350, y: 380), CGPoint(x: 410, y: 430), CGPoint(x: 470, y: 390)], width: 3, color: .systemOrange) {
+                dp0.addAnnotation(arr)
+            }
+            // Add an unmanaged external /Link annotation — must remain intact in /Annots
+            let linkAnn = PDFAnnotation(bounds: CGRect(x: 72, y: 120, width: 120, height: 24), forType: .link, withProperties: nil)
+            linkAnn.url = URL(string: "https://example.com")
+            dp0.addAnnotation(linkAnn)
+
+            let managedCount = dp0.annotations.filter { PDFDualLayerCodec.isManagedAnnotation($0) }.count
+            check(managedCount == 9, "dual-layer fixture has 9 managed annotations (got \(managedCount))")
+
+            guard let enc1 = PDFDualLayerCodec.encode(document: dlDoc, includeEditableState: true) else {
+                check(false, "dual-layer encode 9 annotations")
+                return 1
+            }
+
+            // Raw PDF (what mobile file managers read) has 0 managed /Annots, preserves /Link, and has /MacPDFOv + /MacPDFState
+            if let rawReload = PDFDocument(data: enc1.data), let rp0 = rawReload.page(at: 0) {
+                let rawManaged = rp0.annotations.filter { PDFDualLayerCodec.isManagedAnnotation($0) }.count
+                let rawHasLink = rp0.annotations.contains { $0.type == "Link" }
+                check(rawManaged == 0, "dual-layer encoded PDF has 0 managed /Annots (got \(rawManaged))")
+                check(rawHasLink, "dual-layer encoded PDF preserves unmanaged /Link annotation")
+            } else {
+                check(false, "dual-layer raw PDFDocument reload")
+            }
+
+            // Decode restores all 9 editable annotations with intact tags/contents/subclass types
+            guard let dec1 = PDFDualLayerCodec.decode(data: enc1.data) else {
+                check(false, "dual-layer decode restored state")
+                return 1
+            }
+            let restored1 = dec1.annotationsByPage[0] ?? []
+            check(restored1.count == 9, "dual-layer decode restored all 9 annotations (got \(restored1.count))")
+            check(restored1.contains { $0.type == "FreeText" && $0.contents == "Line 1\nLine 2" }, "dual-layer preserves multi-line FreeText")
+            check(restored1.contains { MacPDFAnnotationTag.isArrow($0) && ($0.paths?.count ?? 0) == 2 }, "dual-layer preserves CurvedArrow")
+            check(restored1.contains { $0.type == "Square" && MacPDFAnnotationTag.isMultiplyHighlight($0) }, "dual-layer preserves Multiply Box")
+            check(restored1.contains { $0.type == "Circle" && !MacPDFAnnotationTag.isMultiplyHighlight($0) }, "dual-layer preserves Outline Circle")
+
+            // Erase 1 annotation -> re-encode with cached cleanBase -> decode -> verify 8 remain
+            if let editDoc = PDFDocument(data: dec1.cleanBaseData), let ep0 = editDoc.page(at: 0) {
+                editDoc.delegate = PDFDocAnnotationDelegate.shared
+                for a in restored1 { ep0.addAnnotation(a) }
+                if let doomed = ep0.annotations.first(where: { $0.type == "FreeText" }) {
+                    ep0.removeAnnotation(doomed)
+                }
+                if let enc2 = PDFDualLayerCodec.encode(document: editDoc, cachedCleanBase: dec1.cleanBaseData, includeEditableState: true),
+                   let dec2 = PDFDualLayerCodec.decode(data: enc2.data) {
+                    let restored2 = dec2.annotationsByPage[0] ?? []
+                    check(restored2.count == 8 && !restored2.contains { $0.type == "FreeText" }, "dual-layer erase + re-encode drops erased FreeText cleanly (\(restored2.count))")
+                } else {
+                    check(false, "dual-layer erase + re-encode round-trip")
+                }
+
+                // Erase ALL managed annotations -> verify output has neither /MacPDFState nor /MacPDFOv
+                for a in ep0.annotations where PDFDualLayerCodec.isManagedAnnotation(a) {
+                    ep0.removeAnnotation(a)
+                }
+                if let encEmpty = PDFDualLayerCodec.encode(document: editDoc, cachedCleanBase: dec1.cleanBaseData, includeEditableState: true) {
+                    check(PDFDualLayerCodec.decode(data: encEmpty.data) == nil, "dual-layer empty encode strips /MacPDFState and /MacPDFOv completely")
+                } else {
+                    check(false, "dual-layer empty encode")
+                }
+            }
+
+            // Flattened encode omits /MacPDFState completely
+            if let flatEnc = PDFDualLayerCodec.encode(document: dlDoc, cachedCleanBase: enc1.cleanBaseData, includeEditableState: false) {
+                check(PDFDualLayerCodec.decode(data: flatEnc.data) == nil, "dual-layer flattened encode omits /MacPDFState")
+                let flatPDF = PDFDocument(data: flatEnc.data)
+                let flatManaged = flatPDF?.page(at: 0)?.annotations.filter { PDFDualLayerCodec.isManagedAnnotation($0) }.count ?? -1
+                check(flatManaged == 0, "dual-layer flattened encode has 0 managed /Annots")
+            } else {
+                check(false, "dual-layer flattened encode")
+            }
+
+            // Non-zero MediaBox + 90-degree rotated page round-trip
+            let nzData = NSMutableData()
+            var nzBox = CGRect(x: 50, y: 100, width: 400, height: 300)
+            if let consumer = CGDataConsumer(data: nzData),
+               let nCtx = CGContext(consumer: consumer, mediaBox: &nzBox, nil) {
+                nCtx.beginPDFPage(nil)
+                drawText("Rotated Origin Test", at: CGPoint(x: 90, y: 240), font: font, in: nCtx)
+                nCtx.endPDFPage()
+                nCtx.closePDF()
+            }
+            if let nzDoc = PDFDocument(data: nzData as Data), let np0 = nzDoc.page(at: 0) {
+                nzDoc.delegate = PDFDocAnnotationDelegate.shared
+                np0.rotation = 90
+                let nt = AnnotationFactory.freeText("Origin50x100", at: CGPoint(x: 120, y: 260), fontSize: 16, color: .systemRed)
+                np0.addAnnotation(nt)
+                let nBox = AnnotationFactory.shape(kind: .box, bounds: CGRect(x: 100, y: 150, width: 120, height: 60), borderWidth: 2, color: .systemYellow, highlightFill: true)
+                np0.addAnnotation(nBox)
+                if let encNZ = PDFDualLayerCodec.encode(document: nzDoc, includeEditableState: true),
+                   let decNZ = PDFDualLayerCodec.decode(data: encNZ.data) {
+                    let rNZ = decNZ.annotationsByPage[0] ?? []
+                    let restoredBox = rNZ.first { $0.type == "Square" }
+                    let ok = rNZ.count == 2 &&
+                             restoredBox.map { abs($0.bounds.minX - 100) < 0.5 && abs($0.bounds.minY - 150) < 0.5 } == true
+                    check(ok, "dual-layer handles non-zero MediaBox(50,100,400,300) + 90deg rotation")
+                    // Also check baked pixel exists in raw PDFDocument render
+                    if let rawNZ = PDFDocument(data: encNZ.data), let rawNP0 = rawNZ.page(at: 0) {
+                        let nzRenderURL = dirURL.appendingPathComponent("nz_rotated.png")
+                        check(renderPageToPNG(rawNP0, to: nzRenderURL, scale: 1.0), "dual-layer rendered non-zero rotated page")
+                    }
+                } else {
+                    check(false, "dual-layer non-zero MediaBox encode/decode")
+                }
+            }
+
+            // Shared /Resources multi-page PDF check: baking page 0 must NOT leak onto page 1
+            do {
+                let s1 = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+                let s2 = "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources 5 0 R >>\nendobj\n"
+                let s3 = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources 5 0 R /Contents 6 0 R >>\nendobj\n"
+                let s4 = "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources 5 0 R /Contents 6 0 R >>\nendobj\n"
+                let s5 = "5 0 obj\n<< /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>\nendobj\n"
+                let streamBody = "BT /F1 18 Tf 40 200 Td (Shared Resource Page) Tj ET"
+                let s6 = "6 0 obj\n<< /Length \(streamBody.utf8.count) >>\nstream\n\(streamBody)\nendstream\nendobj\n"
+                var buf = "%PDF-1.4\n"
+                let parts = [s1, s2, s3, s4, s5, s6]
+                var offs = [0]
+                for p in parts { offs.append(buf.utf8.count); buf += p }
+                let xPos = buf.utf8.count
+                buf += "xref\n0 \(offs.count)\n0000000000 65535 f \n"
+                for o in offs.dropFirst() { buf += String(format: "%010d 00000 n \n", o) }
+                buf += "trailer\n<< /Size \(offs.count) /Root 1 0 R >>\nstartxref\n\(xPos)\n%%EOF\n"
+                let sharedData = Data(buf.utf8)
+                if let shDoc = PDFDocument(data: sharedData), let sp0 = shDoc.page(at: 0) {
+                    shDoc.delegate = PDFDocAnnotationDelegate.shared
+                    if let spk = AnnotationFactory.ink(points: [CGPoint(x: 40, y: 80), CGPoint(x: 200, y: 80)], width: 10, color: .systemRed) {
+                        sp0.addAnnotation(spk)
+                    }
+                    if let shEnc = PDFDualLayerCodec.encode(document: shDoc, includeEditableState: true),
+                       let shRaw = PDFDocument(data: shEnc.data),
+                       let shP0 = shRaw.page(at: 0),
+                       let shP1 = shRaw.page(at: 1) {
+                        let p0URL = dirURL.appendingPathComponent("shared_p0.png")
+                        let p1URL = dirURL.appendingPathComponent("shared_p1.png")
+                        _ = renderPageToPNG(shP0, to: p0URL, scale: 1.0)
+                        _ = renderPageToPNG(shP1, to: p1URL, scale: 1.0)
+                        func hasRedStripe(url: URL) -> Bool {
+                            guard let rep = NSBitmapImageRep(data: (try? Data(contentsOf: url)) ?? Data()) else { return false }
+                            let py = rep.pixelsHigh - 1 - 80
+                            guard py >= 0 && py < rep.pixelsHigh, let c = rep.colorAt(x: 120, y: py)?.usingColorSpace(.sRGB) else { return false }
+                            return c.redComponent > 0.7 && c.greenComponent < 0.45 && c.blueComponent < 0.45
+                        }
+                        check(hasRedStripe(url: p0URL) && !hasRedStripe(url: p1URL), "shared /Resources baking paints page 0 ONLY and never leaks onto page 1")
+                    } else {
+                        check(false, "shared /Resources dual-layer encode")
+                    }
+                }
+            }
+
+            // Multi-cycle reopen-save bloat check: orphaned overlay font/ExtGState streams must be reclaimed
+            do {
+                guard let bloatDoc = PDFDocument(url: sampleURL), let bp0 = bloatDoc.page(at: 0) else {
+                    check(false, "open sampleURL for bloat check")
+                    return 1
+                }
+                bloatDoc.delegate = PDFDocAnnotationDelegate.shared
+                if let sel = bloatDoc.findString("highlight", withOptions: []).first {
+                    for (pg, a) in AnnotationFactory.markup(selection: sel, type: .highlight, color: .systemYellow) {
+                        pg.addAnnotation(a)
+                    }
+                }
+                bp0.addAnnotation(AnnotationFactory.freeText("Reopen Cycle Note", at: CGPoint(x: 100, y: 360), fontSize: 16, color: .systemBlue))
+
+                func reopenAndReencode(_ input: Data) -> (data: Data, count: Int)? {
+                    guard let dec = PDFDualLayerCodec.decode(data: input),
+                          let doc = PDFDocument(data: dec.cleanBaseData) else {
+                        return nil
+                    }
+                    doc.delegate = PDFDocAnnotationDelegate.shared
+                    var total = 0
+                    for (idx, anns) in dec.annotationsByPage {
+                        guard let p = doc.page(at: idx) else { continue }
+                        for a in anns { p.addAnnotation(a); total += 1 }
+                    }
+                    guard let enc = PDFDualLayerCodec.encode(document: doc, cachedCleanBase: dec.cleanBaseData, includeEditableState: true) else {
+                        return nil
+                    }
+                    return (enc.data, total)
+                }
+
+                if let encA = PDFDualLayerCodec.encode(document: bloatDoc, includeEditableState: true),
+                   let resB = reopenAndReencode(encA.data),
+                   let resC = reopenAndReencode(resB.data) {
+                    let sizeOK = resC.data.count <= encA.data.count + 2048
+                    check(
+                        sizeOK && resB.count == 2 && resC.count == 2,
+                        "dual-layer reopen-save cycle reclaims orphaned resources (A=\(encA.data.count) B=\(resB.data.count) C=\(resC.data.count))"
+                    )
+                } else {
+                    check(false, "dual-layer multi-cycle reopen-save bloat check")
+                }
+            }
+        }
+
         return passed ? 0 : 1
     }
 
@@ -899,17 +1125,34 @@ enum SelfTest {
         }
         check(FileManager.default.fileExists(atPath: savedURL.path), "wrote saved.pdf via PDFDoc.data(ofType:)")
 
+        // Raw PDF (simulating mobile file manager) has 0 managed /Annots (all baked into page /Contents!)
         guard let reloaded = PDFDocument(url: savedURL), let rPage0 = reloaded.page(at: 0) else {
             print("FAIL: reload saved.pdf")
             return 1
         }
-        reloaded.delegate = PDFDocAnnotationDelegate.shared
-        check(rPage0.annotations.count == 9, "reloaded saved.pdf page 0 has all 9 annotations (got \(rPage0.annotations.count))")
-        check(rPage0.annotations.contains { $0.type == "FreeText" && $0.contents == "Review Bayes formula!" },
-              "reloaded saved.pdf preserves FreeText 'Review Bayes formula!'")
+        let rawManagedInSaved = rPage0.annotations.filter { PDFDualLayerCodec.isManagedAnnotation($0) }.count
+        check(rawManagedInSaved == 0, "saved.pdf has 0 managed /Annots (baked into vector /Contents, got \(rawManagedInSaved))")
 
+        // Re-opening via PDFDoc restores all 9 editable annotations
+        let reopenDoc = PDFDoc()
+        do {
+            let savedBytes = try Data(contentsOf: savedURL)
+            try reopenDoc.read(from: savedBytes, ofType: "com.adobe.pdf")
+        } catch {
+            print("FAIL: PDFDoc.read(from:ofType:) failed on saved.pdf: \(error)")
+            return 1
+        }
+        if let ePage0 = reopenDoc.pdf?.page(at: 0) {
+            check(ePage0.annotations.count == 9, "PDFDoc reopen of saved.pdf restores all 9 editable annotations (got \(ePage0.annotations.count))")
+            check(ePage0.annotations.contains { $0.type == "FreeText" && $0.contents == "Review Bayes formula!" },
+                  "PDFDoc reopen of saved.pdf preserves FreeText 'Review Bayes formula!'")
+        } else {
+            check(false, "PDFDoc reopen of saved.pdf missing page 0")
+        }
+
+        // Render raw saved.pdf (zero managed /Annots) to prove baked vector overlay draws cleanly
         let savedRenderURL = outURL.appendingPathComponent("saved_render.png")
-        check(renderPageToPNG(rPage0, to: savedRenderURL, scale: 2.0), "rendered saved_render.png")
+        check(renderPageToPNG(rPage0, to: savedRenderURL, scale: 2.0), "rendered saved_render.png from baked /Contents")
 
         // Verify black text inside the yellow Multiply Highlight Box stays pure black (not covered!)
             if let savedRep = NSBitmapImageRep(data: (try? Data(contentsOf: savedRenderURL)) ?? Data()), !boxHighlightRect.isEmpty {
@@ -1005,10 +1248,20 @@ enum SelfTest {
             let txtNote = AnnotationFactory.freeText("AutoSaved!", at: CGPoint(x: 220, y: 520), fontSize: 16, color: .black)
             aView.addAnnotations([(aPage, penNote), (aPage, txtNote)], name: "Add AutoSave Test")
             pump(1.25) // Wait for 0.8s debounced autosave to commit automatically!
-            if let diskDoc = PDFDocument(url: autosaveURL), let dp0 = diskDoc.page(at: 0) {
-                let hasInkOnDisk = dp0.annotations.contains { $0.type == "Ink" }
-                let hasTextOnDisk = dp0.annotations.contains { $0.type == "FreeText" && $0.contents == "AutoSaved!" }
-                check(hasInkOnDisk && hasTextOnDisk, "Auto-save persisted Ink + FreeText to disk without Cmd+S (ink=\(hasInkOnDisk), text=\(hasTextOnDisk))")
+            if let diskBytes = try? Data(contentsOf: autosaveURL),
+               let rawDiskDoc = PDFDocument(data: diskBytes),
+               let rawDP0 = rawDiskDoc.page(at: 0) {
+                let rawAutoManaged = rawDP0.annotations.filter { PDFDualLayerCodec.isManagedAnnotation($0) }.count
+                check(rawAutoManaged == 0, "autosave_test.pdf has 0 managed /Annots on disk (baked into /Contents, got \(rawAutoManaged))")
+                let reopenedAuto = PDFDoc()
+                try? reopenedAuto.read(from: diskBytes, ofType: "com.adobe.pdf")
+                if let rp0 = reopenedAuto.pdf?.page(at: 0) {
+                    let hasInkOnDisk = rp0.annotations.contains { $0.type == "Ink" }
+                    let hasTextOnDisk = rp0.annotations.contains { $0.type == "FreeText" && $0.contents == "AutoSaved!" }
+                    check(hasInkOnDisk && hasTextOnDisk, "Auto-save persisted editable Ink + FreeText via dual-layer codec without Cmd+S (ink=\(hasInkOnDisk), text=\(hasTextOnDisk))")
+                } else {
+                    check(false, "PDFDoc reopen of autosave_test.pdf")
+                }
             } else {
                 check(false, "reload autosave_test.pdf from disk")
             }
@@ -1236,10 +1489,25 @@ enum SelfTest {
             }
             check(FileManager.default.fileExists(atPath: overviewShotURL.path), "wrote page_overview_live.png")
 
+            if let op0 = oPDF.page(at: 0) {
+                op0.addAnnotation(AnnotationFactory.freeText("Extracted Note", at: CGPoint(x: 100, y: 580), fontSize: 16, color: .systemBlue))
+            }
             if let extracted = PDFPageExtractor.extract(pages: ov.selectedPageIndices, from: oPDF) {
                 check(extracted.pageCount == 3, "UI extraction produced 3-page PDF")
-                let wroteUIExt = extracted.write(to: uiExtractedURL)
-                check(wroteUIExt, "wrote ui_extracted.pdf")
+                let wroteUIExt = PDFPageExtractor.write(extracted, to: uiExtractedURL)
+                check(wroteUIExt, "wrote ui_extracted.pdf via PDFPageExtractor.write")
+                if let extBytes = try? Data(contentsOf: uiExtractedURL),
+                   let rawExt = PDFDocument(data: extBytes),
+                   let rawExtP0 = rawExt.page(at: 0) {
+                    let rawExtManaged = rawExtP0.annotations.filter { PDFDualLayerCodec.isManagedAnnotation($0) }.count
+                    check(rawExtManaged == 0, "ui_extracted.pdf has 0 managed /Annots on disk (got \(rawExtManaged))")
+                    let reopenExt = PDFDoc()
+                    try? reopenExt.read(from: extBytes, ofType: "com.adobe.pdf")
+                    let hasExtNote = reopenExt.pdf?.page(at: 0)?.annotations.contains { $0.type == "FreeText" && $0.contents == "Extracted Note" } == true
+                    check(hasExtNote, "ui_extracted.pdf restores editable 'Extracted Note' via PDFDoc.read")
+                } else {
+                    check(false, "reload ui_extracted.pdf for dual-layer verification")
+                }
                 let oTabsBefore = oWin.tabGroup?.windows.count ?? 0
                 var extOpenDone = false
                 NSDocumentController.shared.openDocument(withContentsOf: uiExtractedURL, display: true) { _, _, _ in

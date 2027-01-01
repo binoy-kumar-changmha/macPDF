@@ -4,8 +4,8 @@ A fast, lightweight, native macOS PDF reader and annotator for Apple Silicon —
 
 ## Features
 
-- **Universal Cross-Viewer PDF Saving**: Built-in pure-Swift PDF sanitizer strips proprietary Apple AnnotationKit wrappers, repairs font stream lengths, normalizes `/DA` strings to `/Helv`, and sets standard print/display flags (`/F 4`) so every Pen stroke, Marker stroke, Highlight, Shape, Arrow, and Text note shows up permanently in Preview, iPhone, Android, and WhatsApp.
-- **Export Flattened PDF (For Sharing) (`⌥⇧⌘E`)**: One-click option to bake all annotations directly into page vector content so nothing can ever be stripped or altered by any viewer or messaging app.
+- **Dual-Layer Universal Saving (Visible Everywhere, Still Editable)**: Every normal Save and Autosave bakes all highlights, underlines, strikethroughs, pen strokes, marker strokes, text notes, boxes, circles, and curved arrows directly into each page's vector `/Contents` stream using a non-isolated `/BM /Multiply` Form XObject (`/MacPDFOv`) so they stay 100% visible even in mobile **File Managers** (`draw_annots=False`), WhatsApp, iOS Files, Preview, and Chrome — while storing a tiny reversible `/MacPDFState` layer so reopening the PDF in MacPDF restores every mark as 100% live, editable, movable, resizable, and erasable.
+- **Export Flattened PDF (For Sharing) (`⌥⇧⌘E`)**: One-click option to bake all annotations into pure page vector content without any editable `/MacPDFState` metadata for permanent, compact sharing.
 - **Automatic Save**: Changes automatically save to disk ~0.8 seconds after editing (plus on app switch, window close, and quit) while preserving full `⌘Z` / `⇧⌘Z` Undo/Redo and showing a subtle `Saving…` / `Saved` indicator in the toolbar.
 - **Vivid, Non-Fading Highlights**: Perceptual sRGB opacity calibration with Multiply blending keeps Yellow, Cyan, Pink, Orange, and Green highlights rich and crisp both live and after saving — never washed out, and never covering the black text underneath.
 - **Multi-Tab Reading**: Open multiple PDFs in native macOS tabs (`⌘T` or `+` in the tab bar) with a collapsible thumbnail sidebar (`⌥⌘S`).

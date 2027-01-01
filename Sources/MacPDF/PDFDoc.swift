@@ -16,6 +16,9 @@ final class PDFDoc: NSDocument {
 
     private var autosaveWorkItem: DispatchWorkItem?
     private var savedBannerClearItem: DispatchWorkItem?
+    private var cleanBasePDFData: Data?
+    private var isAutosaveInFlight = false
+    private var needsFollowUpFlush = false
 
     override class var autosavesInPlace: Bool { true }
 
@@ -30,17 +33,45 @@ final class PDFDoc: NSDocument {
     }
 
     override func read(from data: Data, ofType typeName: String) throws {
+        if let decoded = PDFDualLayerCodec.decode(data: data),
+           let document = PDFDocument(data: decoded.cleanBaseData) {
+            document.delegate = PDFDocAnnotationDelegate.shared
+            for (pageIndex, anns) in decoded.annotationsByPage {
+                guard let page = document.page(at: pageIndex) else { continue }
+                for ann in anns {
+                    page.addAnnotation(ann)
+                }
+            }
+            self.cleanBasePDFData = decoded.cleanBaseData
+            self.pdf = document
+            return
+        }
+
         guard let document = PDFDocument(data: data) else {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileReadCorruptFileError, userInfo: [
                 NSLocalizedDescriptionKey: "The file could not be opened as a PDF document."
             ])
         }
         document.delegate = PDFDocAnnotationDelegate.shared
+        self.cleanBasePDFData = nil
         self.pdf = document
     }
 
     override func data(ofType typeName: String) throws -> Data {
-        guard let pdf = pdf, let data = PDFSavePipeline.serialize(pdf, flattened: false) else {
+        guard let pdf = pdf else {
+            throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError, userInfo: [
+                NSLocalizedDescriptionKey: "Failed to serialize PDF data."
+            ])
+        }
+        if let encoded = PDFDualLayerCodec.encode(
+            document: pdf,
+            cachedCleanBase: cleanBasePDFData,
+            includeEditableState: true
+        ) {
+            self.cleanBasePDFData = encoded.cleanBaseData
+            return encoded.data
+        }
+        guard let data = PDFSavePipeline.serialize(pdf, flattened: false) else {
             throw NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError, userInfo: [
                 NSLocalizedDescriptionKey: "Failed to serialize PDF data."
             ])
@@ -49,10 +80,19 @@ final class PDFDoc: NSDocument {
     }
 
     func exportFlattenedPDF(to url: URL) -> Bool {
-        guard let pdf = pdf, !pdf.isLocked,
-              let data = PDFSavePipeline.serialize(pdf, flattened: true) else {
-            return false
+        guard let pdf = pdf, !pdf.isLocked else { return false }
+        let encodedData: Data?
+        if let encoded = PDFDualLayerCodec.encode(
+            document: pdf,
+            cachedCleanBase: cleanBasePDFData,
+            includeEditableState: false
+        ) {
+            self.cleanBasePDFData = encoded.cleanBaseData
+            encodedData = encoded.data
+        } else {
+            encodedData = PDFSavePipeline.serialize(pdf, flattened: true)
         }
+        guard let data = encodedData else { return false }
         do {
             try data.write(to: url, options: .atomic)
             return true
@@ -87,6 +127,10 @@ final class PDFDoc: NSDocument {
         guard !isAutosaveSuppressed, fileURL != nil, isDocumentEdited, let pdf = pdf, !pdf.isLocked else {
             return
         }
+        if isAutosaveInFlight {
+            needsFollowUpFlush = true
+            return
+        }
         performAutosaveNow(synchronous: true)
     }
 
@@ -105,36 +149,70 @@ final class PDFDoc: NSDocument {
         onSaveStateChanged?(.saving)
 
         if !synchronous {
+            guard !isAutosaveInFlight else {
+                needsFollowUpFlush = true
+                return
+            }
+            isAutosaveInFlight = true
             // Coordinate through NSDocument so fileModificationDate and conflict detection stay in sync
             autosave(withImplicitCancellability: false) { [weak self] err in
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    self.isAutosaveInFlight = false
                     if err == nil {
                         self.markSavedIndicator()
                     } else {
                         self.onSaveStateChanged?(.idle)
+                    }
+                    if self.needsFollowUpFlush {
+                        self.needsFollowUpFlush = false
+                        if self.isDocumentEdited {
+                            self.performAutosaveNow(synchronous: true)
+                        }
                     }
                 }
             }
             return
         }
 
-        // Synchronous flush for app-switch / close / quit
-        guard let data = PDFSavePipeline.serialize(pdf, flattened: false) else {
+        // Synchronous coordinated flush for app-switch / close / quit
+        let syncData: Data?
+        if let encoded = PDFDualLayerCodec.encode(
+            document: pdf,
+            cachedCleanBase: cleanBasePDFData,
+            includeEditableState: true
+        ) {
+            self.cleanBasePDFData = encoded.cleanBaseData
+            syncData = encoded.data
+        } else {
+            syncData = PDFSavePipeline.serialize(pdf, flattened: false)
+        }
+        guard let data = syncData else {
             onSaveStateChanged?(.idle)
             return
         }
-        do {
-            try data.write(to: url, options: .atomic)
+        var coordError: NSError?
+        var writeError: Error?
+        let coordinator = NSFileCoordinator(filePresenter: self)
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &coordError) { targetURL in
+            do {
+                try data.write(to: targetURL, options: .atomic)
+            } catch {
+                writeError = error
+            }
+        }
+        if coordError == nil && writeError == nil {
             if let modDate = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date {
                 fileModificationDate = modDate
             }
             updateChangeCount(.changeCleared)
             markSavedIndicator()
-        } catch {
+        } else {
+            isAutosaveInFlight = true
             autosave(withImplicitCancellability: false) { [weak self] err in
                 DispatchQueue.main.async {
                     guard let self else { return }
+                    self.isAutosaveInFlight = false
                     if err == nil {
                         self.markSavedIndicator()
                     } else {
@@ -156,8 +234,10 @@ final class PDFDoc: NSDocument {
     }
 
     override func revert(toContentsOf url: URL, ofType typeName: String) throws {
-        autosaveWorkItem?.cancel()
         try super.revert(toContentsOf: url, ofType: typeName)
+        autosaveWorkItem?.cancel()
+        autosaveWorkItem = nil
+        needsFollowUpFlush = false
         for wc in windowControllers {
             (wc as? DocumentWindowController)?.reloadDocument()
         }

@@ -36,11 +36,15 @@ enum PDFPageExtractor {
         return out.pageCount > 0 ? out : nil
     }
 
-    /// Writes a PDFDocument to disk using the universal cross-viewer sanitizer.
+    /// Writes a PDFDocument to disk using reversible dual-layer vector baking so edits are
+    /// visible in mobile file managers (`draw_annots=False`) and editable when reopened in MacPDF.
     static func write(_ document: PDFDocument, to url: URL) -> Bool {
-        guard let data = PDFSavePipeline.serialize(document, flattened: false) else {
-            return false
-        }
+        let data = PDFDualLayerCodec.encode(
+            document: document,
+            cachedCleanBase: nil,
+            includeEditableState: true
+        )?.data ?? PDFSavePipeline.serialize(document, flattened: false)
+        guard let data else { return false }
         do {
             try data.write(to: url, options: .atomic)
             return true
