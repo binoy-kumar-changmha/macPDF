@@ -27,28 +27,32 @@ enum AnnotationFactory {
         return 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
     }
 
+    static let freeTextInsetX: CGFloat = 4.0
+    static let freeTextInsetY: CGFloat = 2.0
+    static let freeTextMaxWidth: CGFloat = 400.0
+
     static func highlightOpacity(for color: NSColor) -> CGFloat {
         let l = relativeLuminance(color)
-        if l >= 0.65 { return 1.0 }
-        if l >= 0.42 { return 0.85 }
-        if l >= 0.22 { return 0.68 }
-        return 0.48
+        if l >= 0.65 { return 0.58 }
+        if l >= 0.42 { return 0.46 }
+        if l >= 0.22 { return 0.38 }
+        return 0.30
     }
 
     static func markerOpacity(for color: NSColor) -> CGFloat {
         let l = relativeLuminance(color)
-        if l >= 0.65 { return 0.78 }
-        if l >= 0.42 { return 0.65 }
-        if l >= 0.22 { return 0.55 }
-        return 0.42
+        if l >= 0.65 { return 0.50 }
+        if l >= 0.42 { return 0.42 }
+        if l >= 0.22 { return 0.34 }
+        return 0.26
     }
 
     static func shapeHighlightOpacity(for color: NSColor) -> CGFloat {
         let l = relativeLuminance(color)
-        if l >= 0.65 { return 0.82 }
-        if l >= 0.42 { return 0.68 }
-        if l >= 0.22 { return 0.58 }
-        return 0.45
+        if l >= 0.65 { return 0.54 }
+        if l >= 0.42 { return 0.42 }
+        if l >= 0.22 { return 0.34 }
+        return 0.26
     }
 
     static func freeTextFont(size: CGFloat) -> NSFont {
@@ -312,7 +316,7 @@ enum AnnotationFactory {
         let srgb = color.usingColorSpace(.sRGB) ?? color
         if highlightFill {
             let op = shapeHighlightOpacity(for: srgb)
-            annotation.color = srgb.withAlphaComponent(0.95)
+            annotation.color = srgb.withAlphaComponent(0.78)
             annotation.interiorColor = srgb.withAlphaComponent(op)
             let prefix = (kind == .circle) ? MacPDFAnnotationTag.highlightCirclePrefix : MacPDFAnnotationTag.highlightBoxPrefix
             annotation.setValue("\(prefix)\(UUID().uuidString)", forAnnotationKey: MacPDFAnnotationTag.nameKey)
@@ -554,13 +558,19 @@ enum AnnotationFactory {
 
     static func measureFreeTextBounds(text: String, fontSize: CGFloat, topLeft: CGPoint) -> CGRect {
         let font = freeTextFont(size: fontSize)
-        let attr = NSAttributedString(string: text, attributes: [.font: font])
+        let para = NSMutableParagraphStyle()
+        para.alignment = .left
+        para.lineBreakMode = .byWordWrapping
+        let sample = text.isEmpty ? " " : (text.hasSuffix("\n") ? text + " " : text)
+        let attr = NSAttributedString(string: sample, attributes: [.font: font, .paragraphStyle: para])
+        let contentMaxWidth = max(16.0, freeTextMaxWidth - freeTextInsetX * 2)
         let rect = attr.boundingRect(
-            with: NSSize(width: 400, height: 10000),
+            with: NSSize(width: contentMaxWidth, height: 10000),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
-        let width = max(44, ceil(rect.width) + 14.0 + fontSize * 0.35)
-        let height = max(fontSize + 10.0, ceil(rect.height) + 10.0 + fontSize * 0.35)
+        let singleLineHeight = ceil(font.ascender - font.descender + font.leading)
+        let width = max(44.0, min(freeTextMaxWidth, ceil(rect.width) + freeTextInsetX * 2 + 4.0))
+        let height = max(singleLineHeight + freeTextInsetY * 2, ceil(rect.height) + freeTextInsetY * 2)
         return CGRect(
             x: topLeft.x,
             y: topLeft.y - height,
@@ -569,9 +579,58 @@ enum AnnotationFactory {
         )
     }
 
+    static func drawFreeTextContent(
+        text: String,
+        in bounds: CGRect,
+        fontSize: CGFloat,
+        color: NSColor,
+        alignment: NSTextAlignment,
+        scale: CGFloat = 1.0,
+        context ctx: CGContext
+    ) {
+        guard !text.isEmpty, bounds.width > 0.5, bounds.height > 0.5 else { return }
+
+        ctx.saveGState()
+        ctx.setBlendMode(.normal)
+        // Flip local coordinate system so (0, 0) is top-left of bounds with +Y going down
+        ctx.translateBy(x: bounds.minX, y: bounds.maxY)
+        ctx.scaleBy(x: 1, y: -1)
+
+        let nsGC = NSGraphicsContext(cgContext: ctx, flipped: true)
+        let prev = NSGraphicsContext.current
+        NSGraphicsContext.current = nsGC
+
+        let font = freeTextFont(size: fontSize * scale)
+        let fc = color.usingColorSpace(.sRGB) ?? color
+        let para = NSMutableParagraphStyle()
+        para.alignment = alignment
+        para.lineBreakMode = .byWordWrapping
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fc,
+            .paragraphStyle: para
+        ]
+        let ix = freeTextInsetX * scale
+        let iy = freeTextInsetY * scale
+        let drawRect = CGRect(
+            x: ix,
+            y: iy,
+            width: max(1, bounds.width - ix * 2),
+            height: max(1, bounds.height - iy * 2)
+        )
+        (text as NSString).draw(
+            with: drawRect,
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: attrs
+        )
+
+        NSGraphicsContext.current = prev
+        ctx.restoreGState()
+    }
+
     static func freeText(_ text: String, at topLeft: CGPoint, fontSize: CGFloat, color: NSColor) -> PDFAnnotation {
         let bounds = measureFreeTextBounds(text: text, fontSize: fontSize, topLeft: topLeft)
-        let annotation = PDFAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
+        let annotation = CrispFreeTextAnnotation(bounds: bounds, forType: .freeText, withProperties: nil)
         annotation.contents = text
         annotation.font = freeTextFont(size: fontSize)
         annotation.fontColor = color.usingColorSpace(.sRGB) ?? color

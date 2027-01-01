@@ -76,7 +76,7 @@ final class MultiplyShapeAnnotation: PDFAnnotation {
         if lw > 0 {
             let strokeColor = color.usingColorSpace(.sRGB) ?? color
             context.setBlendMode(isHighlightFill ? .multiply : .normal)
-            context.setStrokeColor(strokeColor.withAlphaComponent(isHighlightFill ? 0.95 : 1.0).cgColor)
+            context.setStrokeColor(strokeColor.withAlphaComponent(isHighlightFill ? 0.78 : 1.0).cgColor)
             context.setLineWidth(lw)
             if isCircle {
                 context.strokeEllipse(in: r)
@@ -177,6 +177,23 @@ final class CurvedArrowAnnotation: PDFAnnotation {
     }
 }
 
+final class CrispFreeTextAnnotation: PDFAnnotation {
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        guard shouldDisplay else { return }
+        let text = contents ?? ""
+        guard !text.isEmpty, bounds.width > 1, bounds.height > 1 else { return }
+        AnnotationFactory.drawFreeTextContent(
+            text: text,
+            in: bounds,
+            fontSize: font?.pointSize ?? 16.0,
+            color: fontColor ?? .black,
+            alignment: alignment,
+            scale: 1.0,
+            context: context
+        )
+    }
+}
+
 final class PDFDocAnnotationDelegate: NSObject, PDFDocumentDelegate {
     static let shared = PDFDocAnnotationDelegate()
 
@@ -186,6 +203,8 @@ final class PDFDocAnnotationDelegate: NSObject, PDFDocumentDelegate {
             return MultiplyShapeAnnotation.self
         case "Ink":
             return CurvedArrowAnnotation.self
+        case "FreeText":
+            return CrispFreeTextAnnotation.self
         default:
             return PDFAnnotation.self
         }
