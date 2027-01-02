@@ -24,18 +24,28 @@ jobs:
       - name: Publish GitHub Release with DMG and APK
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
+          set -euo pipefail
+          TAG_NAME="${INPUT_TAG:-$GITHUB_REF_NAME}"
           NOTES="Direct installers for macOS (Apple Silicon) and Android:
           - **MacPDF.dmg** — open and drag MacPDF.app to Applications
           - **MacPDF-Android.apk** — install directly on Android"
 
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             gh release upload "$TAG_NAME" releases/MacPDF.dmg releases/MacPDF-Android.apk --clobber
+            gh release edit "$TAG_NAME" \
+              --draft=false \
+              --latest \
+              --title "MacPDF $TAG_NAME" \
+              --notes "$NOTES"
           else
             gh release create "$TAG_NAME" \
               releases/MacPDF.dmg \
               releases/MacPDF-Android.apk \
+              --latest \
               --title "MacPDF $TAG_NAME" \
               --notes "$NOTES"
           fi
+
+          gh release view "$TAG_NAME" --json tagName,isDraft,url,assets
