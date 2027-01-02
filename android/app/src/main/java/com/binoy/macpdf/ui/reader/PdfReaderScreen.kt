@@ -1,11 +1,14 @@
 package com.binoy.macpdf.ui.reader
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -81,6 +84,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
@@ -124,12 +128,15 @@ fun PdfReaderScreen(
     viewModel: ReaderViewModel,
     onRequestSaveAs: () -> Unit,
     onRequestExportFlattened: () -> Unit,
-    onSharePdf: () -> Unit
+    onSharePdf: () -> Unit,
+    onCheckUpdatesClick: () -> Unit = {}
 ) {
     val doc = uiState.activeDocument ?: return
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val lazyListState = rememberLazyListState()
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var showPageGrid by remember { mutableStateOf(false) }
     var showOutline by remember { mutableStateOf(false) }
@@ -183,7 +190,8 @@ fun PdfReaderScreen(
                 .padding(horizontal = 0.dp)
         ) {
             val density = LocalDensity.current
-            val viewportWidthPx = with(density) { maxWidth.toPx() }
+            val endRailReserveDp = if (isLandscape && uiState.isHudVisible) 90.dp else 0.dp
+            val viewportWidthPx = with(density) { (maxWidth - endRailReserveDp).toPx() }.coerceAtLeast(120f)
             val viewportHeightPx = with(density) { maxHeight.toPx() }
             val horizontalPadPx = with(density) { 20.dp.toPx() }
             val basePageWidthPx = max(120f, viewportWidthPx - horizontalPadPx)
@@ -196,6 +204,10 @@ fun PdfReaderScreen(
                     val maxOffset = (pageW - viewportWidthPx) / 2f + 24f
                     targetPan.coerceIn(-maxOffset, maxOffset)
                 }
+            }
+
+            LaunchedEffect(viewportWidthPx, isLandscape) {
+                panX = clampPanX(panX, zoomScale)
             }
 
             // Pinch-to-zoom & 2-finger pan overlay across the whole viewport
@@ -251,15 +263,24 @@ fun PdfReaderScreen(
                         }
                     )
             ) {
-                val topContentPad = innerPadding.calculateTopPadding() + if (uiState.isHudVisible) 76.dp else 18.dp
-                val bottomContentPad = innerPadding.calculateBottomPadding() + if (uiState.isHudVisible) 180.dp else 24.dp
+                val topContentPad = if (isLandscape) {
+                    innerPadding.calculateTopPadding() + if (uiState.isHudVisible) 48.dp else 10.dp
+                } else {
+                    innerPadding.calculateTopPadding() + if (uiState.isHudVisible) 68.dp else 14.dp
+                }
+                val bottomContentPad = if (isLandscape) {
+                    innerPadding.calculateBottomPadding() + 14.dp
+                } else {
+                    innerPadding.calculateBottomPadding() + if (uiState.isHudVisible) 136.dp else 18.dp
+                }
 
                 LazyColumn(
                     state = lazyListState,
                     userScrollEnabled = uiState.toolConfig.tool == ToolType.SELECT,
                     contentPadding = PaddingValues(
                         top = topContentPad,
-                        bottom = bottomContentPad
+                        bottom = bottomContentPad,
+                        end = endRailReserveDp
                     ),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -304,6 +325,7 @@ fun PdfReaderScreen(
                                 },
                                 toolConfig = uiState.toolConfig,
                                 isReadOnly = doc.isEncrypted,
+                                getCachedBase = { viewModel.getCachedPageBase(it) },
                                 renderBase = { viewModel.renderPageBase(it) },
                                 renderTile = { p, fw, fh, cl, ct, tw, th ->
                                     viewModel.renderHighZoomTile(p, fw, fh, cl, ct, tw, th)
@@ -358,7 +380,9 @@ fun PdfReaderScreen(
                     onSaveAsClick = onRequestSaveAs,
                     onExportFlattenedClick = onRequestExportFlattened,
                     onShareClick = onSharePdf,
-                    onCollapseHudClick = { viewModel.setHudVisible(false) }
+                    onCollapseHudClick = { viewModel.setHudVisible(false) },
+                    isLandscape = isLandscape,
+                    onCheckUpdatesClick = onCheckUpdatesClick
                 )
             }
 
@@ -396,17 +420,43 @@ fun PdfReaderScreen(
                 }
             }
 
-            // Page jump pill + Bottom selection / annotation dock
+            // Landscape auto-rotation side rail toolbar
+            if (isLandscape) {
+                AnimatedVisibility(
+                    visible = uiState.isHudVisible,
+                    enter = fadeIn() + slideInHorizontally { it },
+                    exit = fadeOut() + slideOutHorizontally { it },
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(top = innerPadding.calculateTopPadding() + 44.dp)
+                ) {
+                    AnnotationToolbar(
+                        toolConfig = uiState.toolConfig,
+                        isReadOnly = doc.isEncrypted,
+                        onSelectTool = { viewModel.selectTool(it) },
+                        onSelectShapeKind = { viewModel.selectShapeKind(it) },
+                        onToggleShapeFill = { viewModel.toggleShapeHighlightFill() },
+                        onSelectEraserMode = { viewModel.selectEraserMode(it) },
+                        onChangeColor = { viewModel.setActiveColor(it) },
+                        onChangeSize = { viewModel.setActiveSize(it) },
+                        isDark = isDarkChrome,
+                        isLandscape = true
+                    )
+                }
+            }
+
+            // Page jump pill + Selection quick actions + Portrait 2-row bottom dock
             Column(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth(),
+                    .align(if (isLandscape) Alignment.BottomStart else Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(end = if (isLandscape) endRailReserveDp else 0.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -483,22 +533,25 @@ fun PdfReaderScreen(
                     }
                 }
 
-                AnimatedVisibility(
-                    visible = uiState.isHudVisible,
-                    enter = fadeIn() + slideInVertically { it },
-                    exit = fadeOut() + slideOutVertically { it }
-                ) {
-                    AnnotationToolbar(
-                        toolConfig = uiState.toolConfig,
-                        isReadOnly = doc.isEncrypted,
-                        onSelectTool = { viewModel.selectTool(it) },
-                        onSelectShapeKind = { viewModel.selectShapeKind(it) },
-                        onToggleShapeFill = { viewModel.toggleShapeHighlightFill() },
-                        onSelectEraserMode = { viewModel.selectEraserMode(it) },
-                        onChangeColor = { viewModel.setActiveColor(it) },
-                        onChangeSize = { viewModel.setActiveSize(it) },
-                        isDark = isDarkChrome
-                    )
+                if (!isLandscape) {
+                    AnimatedVisibility(
+                        visible = uiState.isHudVisible,
+                        enter = fadeIn() + slideInVertically { it },
+                        exit = fadeOut() + slideOutVertically { it }
+                    ) {
+                        AnnotationToolbar(
+                            toolConfig = uiState.toolConfig,
+                            isReadOnly = doc.isEncrypted,
+                            onSelectTool = { viewModel.selectTool(it) },
+                            onSelectShapeKind = { viewModel.selectShapeKind(it) },
+                            onToggleShapeFill = { viewModel.toggleShapeHighlightFill() },
+                            onSelectEraserMode = { viewModel.selectEraserMode(it) },
+                            onChangeColor = { viewModel.setActiveColor(it) },
+                            onChangeSize = { viewModel.setActiveSize(it) },
+                            isDark = isDarkChrome,
+                            isLandscape = false
+                        )
+                    }
                 }
             }
 
@@ -632,6 +685,7 @@ internal fun PdfPageItem(
     selectedAnnotationIds: Set<String>,
     toolConfig: ToolConfigSnapshot,
     isReadOnly: Boolean,
+    getCachedBase: (Int) -> Bitmap? = { null },
     renderBase: suspend (Int) -> Bitmap?,
     renderTile: suspend (Int, Int, Int, Int, Int, Int, Int) -> Bitmap?,
     loadWords: suspend (Int) -> List<PdfTextWord>,
@@ -651,10 +705,10 @@ internal fun PdfPageItem(
     modifier: Modifier = Modifier
 ) {
     val mapper = remember(documentId, geometry) { PdfPageCoordinateMapper(geometry) }
-    var baseBitmap by remember(documentId, pageIndex) { mutableStateOf<Bitmap?>(null) }
+    var baseBitmap by remember(documentId, pageIndex) { mutableStateOf(getCachedBase(pageIndex)) }
     var highZoomTile by remember(documentId, pageIndex) { mutableStateOf<HighZoomTileState?>(null) }
     var pageWords by remember(documentId, pageIndex) { mutableStateOf<List<PdfTextWord>>(emptyList()) }
-    var liveOverlay by remember(documentId, pageIndex) { mutableStateOf<LiveGestureOverlay?>(null) }
+    val liveOverlayState = remember(documentId, pageIndex) { mutableStateOf<LiveGestureOverlay?>(null) }
 
     // Keep latest mutable references for pointerInput blocks
     val latestAnnotations by rememberUpdatedState(annotations)
@@ -665,11 +719,14 @@ internal fun PdfPageItem(
     val latestWords by rememberUpdatedState(pageWords)
 
     LaunchedEffect(documentId, pageIndex) {
-        baseBitmap = null
+        val cached = getCachedBase(pageIndex)
+        baseBitmap = cached
         highZoomTile = null
         pageWords = emptyList()
-        liveOverlay = null
-        baseBitmap = renderBase(pageIndex)
+        liveOverlayState.value = null
+        if (cached == null) {
+            baseBitmap = renderBase(pageIndex)
+        }
     }
 
     LaunchedEffect(documentId, pageIndex, toolConfig.tool) {
@@ -741,9 +798,12 @@ internal fun PdfPageItem(
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         ) {
             val bmp = baseBitmap
-            if (bmp != null && !bmp.isRecycled) {
+            val imageBitmap = remember(bmp) {
+                bmp?.takeIf { !it.isRecycled }?.asImageBitmap()
+            }
+            if (imageBitmap != null) {
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = imageBitmap,
                     contentDescription = "PDF Page ${pageIndex + 1}",
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier.fillMaxSize()
@@ -751,11 +811,14 @@ internal fun PdfPageItem(
             }
 
             val tile = highZoomTile
-            if (tile != null && !tile.bitmap.isRecycled) {
+            val tileImageBitmap = remember(tile) {
+                tile?.bitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
+            }
+            if (tile != null && tileImageBitmap != null) {
                 val tileWDp = with(density) { tile.tileW.toDp() }
                 val tileHDp = with(density) { tile.tileH.toDp() }
                 Image(
-                    bitmap = tile.bitmap.asImageBitmap(),
+                    bitmap = tileImageBitmap,
                     contentDescription = null,
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier
@@ -764,11 +827,11 @@ internal fun PdfPageItem(
                 )
             }
 
-            AnnotationOverlayCanvas(
+            PageAnnotationLayer(
                 mapper = mapper,
                 annotations = annotations,
                 selectedIds = selectedAnnotationIds,
-                liveOverlay = liveOverlay,
+                liveOverlayState = liveOverlayState,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -778,7 +841,7 @@ internal fun PdfPageItem(
             ReadingTheme.DARK -> Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.08f))
+                    .background(Color.Black.copy(alpha = 0.03f))
             )
             ReadingTheme.SEPIA -> Box(
                 modifier = Modifier
@@ -929,7 +992,7 @@ internal fun PdfPageItem(
                                 var currentPdf = startPdf
                                 var canceledByMultiTouch = false
 
-                                liveOverlay = buildLiveOverlay(
+                                liveOverlayState.value = buildLiveOverlay(
                                     cfg = cfg,
                                     startPdf = startPdf,
                                     currentPdf = currentPdf,
@@ -941,7 +1004,7 @@ internal fun PdfPageItem(
                                     val ev = awaitPointerEvent()
                                     if (ev.changes.count { it.pressed } >= 2) {
                                         canceledByMultiTouch = true
-                                        liveOverlay = null
+                                        liveOverlayState.value = null
                                         if (cfg.tool == ToolType.ERASER) onEndErase()
                                         break
                                     }
@@ -955,11 +1018,14 @@ internal fun PdfPageItem(
                                     if (cfg.tool == ToolType.PEN || cfg.tool == ToolType.MARKER ||
                                         (cfg.tool == ToolType.SHAPE && cfg.shapeKind == ShapeKind.ARROW)
                                     ) {
-                                        inkPts.add(currentPdf)
+                                        val prevPt = inkPts.lastOrNull()
+                                        if (prevPt == null || hypot(currentPdf.x - prevPt.x, currentPdf.y - prevPt.y) >= 1.4) {
+                                            inkPts.add(currentPdf)
+                                        }
                                     } else if (cfg.tool == ToolType.ERASER) {
                                         onEraseStep(pageIndex, currentPdf)
                                     }
-                                    liveOverlay = buildLiveOverlay(
+                                    liveOverlayState.value = buildLiveOverlay(
                                         cfg = cfg,
                                         startPdf = startPdf,
                                         currentPdf = currentPdf,
@@ -968,7 +1034,7 @@ internal fun PdfPageItem(
                                     )
                                 }
 
-                                liveOverlay = null
+                                liveOverlayState.value = null
                                 if (!canceledByMultiTouch) {
                                     when (cfg.tool) {
                                         ToolType.HIGHLIGHT, ToolType.UNDERLINE, ToolType.STRIKEOUT -> {
@@ -1010,6 +1076,23 @@ internal fun PdfPageItem(
             )
         }
     }
+}
+
+@Composable
+private fun PageAnnotationLayer(
+    mapper: PdfPageCoordinateMapper,
+    annotations: List<MacPDFAnnotation>,
+    selectedIds: Set<String>,
+    liveOverlayState: androidx.compose.runtime.State<LiveGestureOverlay?>,
+    modifier: Modifier = Modifier
+) {
+    AnnotationOverlayCanvas(
+        mapper = mapper,
+        annotations = annotations,
+        selectedIds = selectedIds,
+        liveOverlay = liveOverlayState.value,
+        modifier = modifier
+    )
 }
 
 private fun buildLiveOverlay(

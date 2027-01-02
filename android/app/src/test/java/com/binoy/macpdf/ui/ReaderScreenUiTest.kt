@@ -10,19 +10,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import com.binoy.macpdf.data.pdf.PdfPageCoordinateMapper
 import com.binoy.macpdf.data.pdf.PdfPageGeometry
 import com.binoy.macpdf.data.pdf.RecentPdfEntry
+import com.binoy.macpdf.data.update.AppUpdateManifest
 import com.binoy.macpdf.domain.model.ColorRgba
 import com.binoy.macpdf.domain.model.EraserMode
 import com.binoy.macpdf.domain.model.MacPDFAnnotation
@@ -36,7 +34,9 @@ import com.binoy.macpdf.ui.components.HomeRecentScreen
 import com.binoy.macpdf.ui.components.ReaderTopBar
 import com.binoy.macpdf.ui.components.ResizeHandle
 import com.binoy.macpdf.ui.reader.PdfPageItem
+import com.binoy.macpdf.ui.reader.ReaderUiState
 import com.binoy.macpdf.ui.reader.ReaderViewModel
+import com.binoy.macpdf.ui.theme.GoldenGateColors
 import com.binoy.macpdf.ui.theme.GoldenGateTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -125,25 +125,32 @@ class ReaderScreenUiTest {
             }
         }
 
+        // All 10 tools are simultaneously visible in the compact 2-row portrait layout (zero scrolling)
+        composeRule.onNodeWithTag("toolbar_portrait_2row").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_select").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_highlight").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_pen").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_shape").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_eraser").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_lasso").assertIsDisplayed()
+
         // Switch to Shape -> Box/Circle/Arrow + Fill toggle + size slider appear
-        composeRule.onNodeWithTag("tool_strip").performScrollToNode(hasTestTag("tool_shape"))
         composeRule.onNodeWithTag("tool_shape").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertEquals(ToolType.SHAPE, config.tool)
-        composeRule.onNodeWithTag("shape_box").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("shape_circle").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("shape_arrow").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("chip_shape_fill").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("shape_box").assertIsDisplayed()
+        composeRule.onNodeWithTag("shape_circle").assertIsDisplayed()
+        composeRule.onNodeWithTag("shape_arrow").assertIsDisplayed()
+        composeRule.onNodeWithTag("chip_shape_fill").assertIsDisplayed()
         composeRule.onNodeWithTag("slider_tool_size").assertIsDisplayed()
 
         // Switch ShapeKind to Curved Arrow -> Fill chip hides
-        composeRule.onNodeWithTag("shape_arrow").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.onNodeWithTag("shape_arrow").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertEquals(ShapeKind.ARROW, config.shapeKind)
         composeRule.onNodeWithTag("chip_shape_fill").assertDoesNotExist()
 
         // Switch to Eraser -> Whole / Partial + Radius slider appear
-        composeRule.onNodeWithTag("tool_strip").performScrollToNode(hasTestTag("tool_eraser"))
         composeRule.onNodeWithTag("tool_eraser").performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertEquals(ToolType.ERASER, config.tool)
@@ -152,6 +159,75 @@ class ReaderScreenUiTest {
             .performSemanticsAction(SemanticsActions.OnClick)
         composeRule.waitForIdle()
         assertEquals(EraserMode.PARTIAL, config.eraserMode)
+    }
+
+    @Test
+    fun annotationToolbarSwitchesToSideRailInLandscape() {
+        var config by mutableStateOf(ToolConfigSnapshot(tool = ToolType.SELECT))
+
+        composeRule.setContent {
+            GoldenGateTheme(darkTheme = true) {
+                AnnotationToolbar(
+                    toolConfig = config,
+                    isReadOnly = false,
+                    isLandscape = true,
+                    onSelectTool = { config = config.copy(tool = it) },
+                    onSelectShapeKind = { config = config.copy(shapeKind = it) },
+                    onToggleShapeFill = {},
+                    onSelectEraserMode = { config = config.copy(eraserMode = it) },
+                    onChangeColor = {},
+                    onChangeSize = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("toolbar_landscape_rail").assertIsDisplayed()
+        composeRule.onNodeWithTag("tool_shape").performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertEquals(ToolType.SHAPE, config.tool)
+        composeRule.onNodeWithTag("landscape_options_panel").assertIsDisplayed()
+        composeRule.onNodeWithTag("shape_box").assertIsDisplayed()
+        composeRule.onNodeWithTag("slider_tool_size").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("btn_collapse_landscape_options").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("landscape_options_panel").assertDoesNotExist()
+    }
+
+    @Test
+    fun darkThemeUsesPureBlackBackgroundDefault() {
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF000000), GoldenGateColors.CanvasDark)
+        assertEquals(ReadingTheme.DARK, ReaderUiState().readingTheme)
+    }
+
+    @Test
+    fun homeRecentScreenShowsUpdateBannerWhenUpdateAvailable() {
+        var updateClicked = false
+        val manifest = AppUpdateManifest(
+            versionCode = 250,
+            versionName = "2.5.0",
+            apkUrl = "https://github.com/binoy-kumar-changmha/macPDF/raw/main/releases/MacPDF-Android.apk",
+            releaseNotes = "Faster rendering and improvements"
+        )
+
+        composeRule.setContent {
+            GoldenGateTheme(darkTheme = true) {
+                HomeRecentScreen(
+                    recentDocuments = emptyList(),
+                    availableUpdate = manifest,
+                    onOpenPdfClick = {},
+                    onOpenSampleClick = {},
+                    onOpenRecentClick = {},
+                    onRemoveRecentClick = {},
+                    onUpdateClick = { updateClicked = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("update_available_banner").assertIsDisplayed()
+        composeRule.onNodeWithText("Update v2.5.0 Available").assertIsDisplayed()
+        composeRule.onNodeWithText("Update").performClick()
+        assertTrue(updateClicked)
     }
 
     @Test

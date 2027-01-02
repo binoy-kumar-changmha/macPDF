@@ -111,6 +111,7 @@ fun AnnotationOverlayCanvas(
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
         }
     }
+    val scratchPath = remember { Path() }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val rw = size.width.toDouble()
@@ -121,7 +122,7 @@ fun AnnotationOverlayCanvas(
         // 1. Highlight markups (Multiply)
         for (ann in annotations) {
             if (ann is MacPDFAnnotation.Markup && ann.subtype == MarkupSubtype.HIGHLIGHT) {
-                drawHighlightMarkup(mapper, rw, rh, ann)
+                drawHighlightMarkup(mapper, rw, rh, ann, scratchPath)
             }
         }
 
@@ -135,7 +136,7 @@ fun AnnotationOverlayCanvas(
         // 3. Multiply ink markers
         for (ann in annotations) {
             if (ann is MacPDFAnnotation.Ink && ann.isMarker) {
-                drawInkAnnotation(mapper, rw, rh, scale, ann, multiply = true)
+                drawInkAnnotation(mapper, rw, rh, scale, ann, multiply = true, scratchPath = scratchPath)
             }
         }
 
@@ -156,7 +157,7 @@ fun AnnotationOverlayCanvas(
         // 6. Pen Ink & Curved Arrows
         for (ann in annotations) {
             if (ann is MacPDFAnnotation.Ink && !ann.isMarker) {
-                drawInkAnnotation(mapper, rw, rh, scale, ann, multiply = false)
+                drawInkAnnotation(mapper, rw, rh, scale, ann, multiply = false, scratchPath = scratchPath)
             }
         }
 
@@ -169,7 +170,7 @@ fun AnnotationOverlayCanvas(
 
         // Live in-progress gesture feedback
         if (liveOverlay != null) {
-            drawLiveGesture(mapper, rw, rh, scale, liveOverlay)
+            drawLiveGesture(mapper, rw, rh, scale, liveOverlay, scratchPath)
         }
 
         // Selection outlines & resize handles
@@ -185,7 +186,8 @@ private fun DrawScope.drawHighlightMarkup(
     mapper: PdfPageCoordinateMapper,
     rw: Double,
     rh: Double,
-    ann: MacPDFAnnotation.Markup
+    ann: MacPDFAnnotation.Markup,
+    scratchPath: Path
 ) {
     val op = if (ann.color.a < 0.99) ann.color.a else AnnotationGeometry.highlightOpacity(ann.color)
     val fill = ann.color.withAlpha(op).toComposeColor()
@@ -209,14 +211,13 @@ private fun DrawScope.drawHighlightMarkup(
                 blendMode = BlendMode.Multiply
             )
         } else {
-            val path = Path().apply {
-                moveTo(pts[0].x.toFloat(), pts[0].y.toFloat())
-                lineTo(pts[1].x.toFloat(), pts[1].y.toFloat())
-                lineTo(pts[2].x.toFloat(), pts[2].y.toFloat())
-                lineTo(pts[3].x.toFloat(), pts[3].y.toFloat())
-                close()
-            }
-            drawPath(path = path, color = fill, style = Fill, blendMode = BlendMode.Multiply)
+            scratchPath.reset()
+            scratchPath.moveTo(pts[0].x.toFloat(), pts[0].y.toFloat())
+            scratchPath.lineTo(pts[1].x.toFloat(), pts[1].y.toFloat())
+            scratchPath.lineTo(pts[2].x.toFloat(), pts[2].y.toFloat())
+            scratchPath.lineTo(pts[3].x.toFloat(), pts[3].y.toFloat())
+            scratchPath.close()
+            drawPath(path = scratchPath, color = fill, style = Fill, blendMode = BlendMode.Multiply)
         }
     }
 }
@@ -321,7 +322,8 @@ private fun DrawScope.drawInkAnnotation(
     rh: Double,
     scale: Float,
     ann: MacPDFAnnotation.Ink,
-    multiply: Boolean
+    multiply: Boolean,
+    scratchPath: Path
 ) {
     val drawColor = if (multiply) {
         val op = if (ann.color.a < 0.99) ann.color.a else AnnotationGeometry.markerOpacity(ann.color)
@@ -334,26 +336,25 @@ private fun DrawScope.drawInkAnnotation(
 
     if (ann.isArrow && ann.paths.size >= 2) {
         // Shaft
-        drawPolyline(mapper, rw, rh, ann.paths[0], drawColor, strokePx, blend)
+        drawPolyline(mapper, rw, rh, ann.paths[0], drawColor, strokePx, blend, scratchPath)
         // Filled triangle arrowhead
         val head = ann.paths[1]
         if (head.size >= 3) {
             val p0 = mapper.pdfToDisplay(head[0].x, head[0].y, rw, rh)
             val p1 = mapper.pdfToDisplay(head[1].x, head[1].y, rw, rh)
             val p2 = mapper.pdfToDisplay(head[2].x, head[2].y, rw, rh)
-            val tri = Path().apply {
-                moveTo(p0.x.toFloat(), p0.y.toFloat())
-                lineTo(p1.x.toFloat(), p1.y.toFloat())
-                lineTo(p2.x.toFloat(), p2.y.toFloat())
-                close()
-            }
-            drawPath(path = tri, color = drawColor, style = Fill, blendMode = blend)
+            scratchPath.reset()
+            scratchPath.moveTo(p0.x.toFloat(), p0.y.toFloat())
+            scratchPath.lineTo(p1.x.toFloat(), p1.y.toFloat())
+            scratchPath.lineTo(p2.x.toFloat(), p2.y.toFloat())
+            scratchPath.close()
+            drawPath(path = scratchPath, color = drawColor, style = Fill, blendMode = blend)
         }
         return
     }
 
     for (poly in ann.paths) {
-        drawPolyline(mapper, rw, rh, poly, drawColor, strokePx, blend)
+        drawPolyline(mapper, rw, rh, poly, drawColor, strokePx, blend, scratchPath)
     }
 }
 
@@ -364,7 +365,8 @@ private fun DrawScope.drawPolyline(
     poly: List<PdfPoint>,
     color: Color,
     strokePx: Float,
-    blendMode: BlendMode
+    blendMode: BlendMode,
+    scratchPath: Path
 ) {
     if (poly.isEmpty()) return
     if (poly.size == 1) {
@@ -377,15 +379,15 @@ private fun DrawScope.drawPolyline(
         )
         return
     }
-    val path = Path()
+    scratchPath.reset()
     val first = mapper.pdfToDisplay(poly[0].x, poly[0].y, rw, rh)
-    path.moveTo(first.x.toFloat(), first.y.toFloat())
+    scratchPath.moveTo(first.x.toFloat(), first.y.toFloat())
     for (i in 1 until poly.size) {
         val pt = mapper.pdfToDisplay(poly[i].x, poly[i].y, rw, rh)
-        path.lineTo(pt.x.toFloat(), pt.y.toFloat())
+        scratchPath.lineTo(pt.x.toFloat(), pt.y.toFloat())
     }
     drawPath(
-        path = path,
+        path = scratchPath,
         color = color,
         style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
         blendMode = blendMode
@@ -432,7 +434,8 @@ private fun DrawScope.drawLiveGesture(
     rw: Double,
     rh: Double,
     scale: Float,
-    live: LiveGestureOverlay
+    live: LiveGestureOverlay,
+    scratchPath: Path
 ) {
     when (live.activeTool) {
         ToolType.PEN, ToolType.MARKER -> {
@@ -449,7 +452,8 @@ private fun DrawScope.drawLiveGesture(
                 poly = live.inkPoints,
                 color = c,
                 strokePx = max(1.5f, (live.strokeWidthPt * scale).toFloat()),
-                blendMode = if (isMarker) BlendMode.Multiply else BlendMode.SrcOver
+                blendMode = if (isMarker) BlendMode.Multiply else BlendMode.SrcOver,
+                scratchPath = scratchPath
             )
         }
         ToolType.SHAPE -> {
@@ -458,19 +462,18 @@ private fun DrawScope.drawLiveGesture(
                 val c = live.color.withAlpha(1.0).toComposeColor()
                 val strokePx = max(1.5f, (max(1.5, live.strokeWidthPt) * scale).toFloat())
                 if (geom != null) {
-                    drawPolyline(mapper, rw, rh, geom.shaft, c, strokePx, BlendMode.SrcOver)
+                    drawPolyline(mapper, rw, rh, geom.shaft, c, strokePx, BlendMode.SrcOver, scratchPath)
                     val p0 = mapper.pdfToDisplay(geom.wingL.x, geom.wingL.y, rw, rh)
                     val p1 = mapper.pdfToDisplay(geom.tip.x, geom.tip.y, rw, rh)
                     val p2 = mapper.pdfToDisplay(geom.wingR.x, geom.wingR.y, rw, rh)
-                    val tri = Path().apply {
-                        moveTo(p0.x.toFloat(), p0.y.toFloat())
-                        lineTo(p1.x.toFloat(), p1.y.toFloat())
-                        lineTo(p2.x.toFloat(), p2.y.toFloat())
-                        close()
-                    }
-                    drawPath(tri, color = c, style = Fill)
+                    scratchPath.reset()
+                    scratchPath.moveTo(p0.x.toFloat(), p0.y.toFloat())
+                    scratchPath.lineTo(p1.x.toFloat(), p1.y.toFloat())
+                    scratchPath.lineTo(p2.x.toFloat(), p2.y.toFloat())
+                    scratchPath.close()
+                    drawPath(scratchPath, color = c, style = Fill)
                 } else {
-                    drawPolyline(mapper, rw, rh, live.inkPoints, c, strokePx, BlendMode.SrcOver)
+                    drawPolyline(mapper, rw, rh, live.inkPoints, c, strokePx, BlendMode.SrcOver, scratchPath)
                 }
             } else if (live.shapeRect != null && !live.shapeRect.isEmpty) {
                 val preview = AnnotationGeometry.createShape(
@@ -493,7 +496,7 @@ private fun DrawScope.drawLiveGesture(
                 val previews = AnnotationGeometry.createMarkup(live.textQuads, subtype, live.color)
                 for (m in previews) {
                     if (subtype == MarkupSubtype.HIGHLIGHT) {
-                        drawHighlightMarkup(mapper, rw, rh, m)
+                        drawHighlightMarkup(mapper, rw, rh, m, scratchPath)
                     } else {
                         drawLineMarkup(mapper, rw, rh, scale, m)
                     }

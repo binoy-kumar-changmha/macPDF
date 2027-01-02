@@ -1,0 +1,6 @@
+{
+  "versionCode": 240,
+  "versionName": "2.4.0",
+  "apkUrl": "https://github.com/binoy-kumar-changmha/macPDF/raw/main/releases/MacPDF-Android.apk",
+  "releaseNotes": "Pure black OLED background, compact 2-row toolbar with auto-rotation side rail, faster page prefetching & smoother drawing, and built-in automatic update notifications."
+}

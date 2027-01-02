@@ -1,13 +1,19 @@
 package com.binoy.macpdf.ui.reader
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.binoy.macpdf.BuildConfig
 import com.binoy.macpdf.R
+import com.binoy.macpdf.data.update.AppUpdateManifest
+import com.binoy.macpdf.data.update.UpdateCheckResult
+import com.binoy.macpdf.data.update.UpdateChecker
+import com.binoy.macpdf.data.update.UpdateNotificationHelper
 import com.binoy.macpdf.data.pdf.PdfBoxBridge
 import com.binoy.macpdf.data.pdf.PdfLoadOutcome
 import com.binoy.macpdf.data.pdf.PdfOutlineEntry
@@ -82,7 +88,7 @@ data class ReaderUiState(
     val activeDocument: ActivePdfDocumentState? = null,
     val annotationsByPage: Map<Int, List<MacPDFAnnotation>> = emptyMap(),
     val toolConfig: ToolConfigSnapshot = ToolConfigSnapshot(),
-    val readingTheme: ReadingTheme = ReadingTheme.LIGHT,
+    val readingTheme: ReadingTheme = ReadingTheme.DARK,
     val isHudVisible: Boolean = true,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
@@ -93,6 +99,9 @@ data class ReaderUiState(
     val freeTextEditor: FreeTextEditorState? = null,
     val passwordPrompt: PasswordPromptState? = null,
     val showConfirmCloseDialog: Boolean = false,
+    val availableUpdate: AppUpdateManifest? = null,
+    val isCheckingUpdate: Boolean = false,
+    val showUpdateDialog: Boolean = false,
     val snackbarMessage: String? = null
 )
 
@@ -101,8 +110,11 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     private val renderEngine = PdfRenderEngine()
     private val openCloseMutex = Mutex()
     private var activeOpenJob: Job? = null
+    private var prefetchJob: Job? = null
+    private var updateCheckJob: Job? = null
     private val undoRedoManager = UndoRedoManager()
     private val wordsCache = ConcurrentHashMap<Int, List<PdfTextWord>>()
+    private val updatePrefs = application.getSharedPreferences("macpdf_updates", Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
         ReaderUiState(recentDocuments = repository.getRecentDocuments())
@@ -128,6 +140,75 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun dismissPasswordPrompt() {
         _uiState.update { it.copy(passwordPrompt = null) }
+    }
+
+    fun checkForUpdates(manual: Boolean = false) {
+        if (updateCheckJob?.isActive == true) return
+        updateCheckJob = viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingUpdate = true) }
+            when (val result = UpdateChecker.checkForUpdate(BuildConfig.VERSION_CODE)) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    val manifest = result.manifest
+                    val lastNotified = updatePrefs.getInt("last_notified_version_code", 0)
+                    if (manual || lastNotified < manifest.versionCode) {
+                        val posted = UpdateNotificationHelper.postUpdateNotificationIfPermitted(
+                            getApplication<Application>(),
+                            manifest
+                        )
+                        if (posted || !manual) {
+                            updatePrefs.edit().putInt("last_notified_version_code", manifest.versionCode).apply()
+                        }
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = manifest,
+                            showUpdateDialog = manual || it.showUpdateDialog
+                        )
+                    }
+                }
+                UpdateCheckResult.UpToDate -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            availableUpdate = null,
+                            showUpdateDialog = false,
+                            snackbarMessage = if (manual) {
+                                "You're up to date (MacPDF v${BuildConfig.VERSION_NAME})"
+                            } else {
+                                it.snackbarMessage
+                            }
+                        )
+                    }
+                }
+                is UpdateCheckResult.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingUpdate = false,
+                            snackbarMessage = if (manual) {
+                                "Update check failed: ${result.message}"
+                            } else {
+                                it.snackbarMessage
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openUpdateDialog() {
+        if (_uiState.value.availableUpdate != null) {
+            _uiState.update { it.copy(showUpdateDialog = true) }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        _uiState.update { it.copy(showUpdateDialog = false) }
+    }
+
+    fun dismissUpdateBanner() {
+        _uiState.update { it.copy(availableUpdate = null, showUpdateDialog = false) }
     }
 
     fun openUri(uri: Uri, password: String? = null) {
@@ -207,6 +288,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
                                 }
                             )
                         }
+                        prefetchAdjacentPages(0)
                     }
                     PdfLoadOutcome.PasswordRequired -> {
                         _uiState.update {
@@ -269,6 +351,7 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
 
     fun closeDocumentNow() {
         activeOpenJob?.cancel()
+        prefetchJob?.cancel()
         wordsCache.clear()
         undoRedoManager.clear()
         viewModelScope.launch(Dispatchers.IO) {
@@ -292,8 +375,26 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun getCachedPageBase(pageIndex: Int): Bitmap? =
+        renderEngine.getCachedPage(pageIndex, scale = BASE_RENDER_SCALE, maxDimPx = BASE_RENDER_MAX_DIM_PX)
+
     suspend fun renderPageBase(pageIndex: Int): Bitmap? =
-        renderEngine.renderPage(pageIndex, scale = 2.0f, maxDimPx = 2200)
+        renderEngine.renderPage(pageIndex, scale = BASE_RENDER_SCALE, maxDimPx = BASE_RENDER_MAX_DIM_PX)
+
+    private fun prefetchAdjacentPages(centerIndex: Int) {
+        val count = _uiState.value.activeDocument?.pageGeometries?.size ?: return
+        if (count <= 1) return
+        prefetchJob?.cancel()
+        prefetchJob = viewModelScope.launch(Dispatchers.IO) {
+            val targets = listOf(centerIndex + 1, centerIndex - 1, centerIndex + 2)
+                .filter { it in 0 until count }
+            for (idx in targets) {
+                if (renderEngine.getCachedPage(idx, scale = BASE_RENDER_SCALE, maxDimPx = BASE_RENDER_MAX_DIM_PX) == null) {
+                    renderEngine.renderPage(idx, scale = BASE_RENDER_SCALE, maxDimPx = BASE_RENDER_MAX_DIM_PX)
+                }
+            }
+        }
+    }
 
     suspend fun renderThumbnail(pageIndex: Int): Bitmap? =
         renderEngine.renderPage(pageIndex, scale = 0.55f, maxDimPx = 420)
@@ -337,15 +438,16 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
         val clamped = pageIndex.coerceIn(0, max(0, count - 1))
         if (_uiState.value.currentPageIndex != clamped) {
             _uiState.update { it.copy(currentPageIndex = clamped) }
+            prefetchAdjacentPages(clamped)
         }
     }
 
     fun cycleReadingTheme() {
         _uiState.update { state ->
             val next = when (state.readingTheme) {
-                ReadingTheme.LIGHT -> ReadingTheme.DARK
-                ReadingTheme.DARK -> ReadingTheme.SEPIA
-                ReadingTheme.SEPIA -> ReadingTheme.LIGHT
+                ReadingTheme.DARK -> ReadingTheme.LIGHT
+                ReadingTheme.LIGHT -> ReadingTheme.SEPIA
+                ReadingTheme.SEPIA -> ReadingTheme.DARK
             }
             state.copy(readingTheme = next)
         }
@@ -900,6 +1002,9 @@ class ReaderViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
+        const val BASE_RENDER_SCALE = 1.75f
+        const val BASE_RENDER_MAX_DIM_PX = 1920
+
         fun resizeShapeInDisplaySpace(
             shape: MacPDFAnnotation.Shape,
             geometry: PdfPageGeometry,

@@ -13,13 +13,15 @@ final class AnnotatingPDFView: PDFView {
         var onCommit: (() -> Void)?
         var onCancel: (() -> Void)?
         var onTextChanged: (() -> Void)?
+        var visualScale: CGFloat = 1.0
 
         override func draw(_ dirtyRect: NSRect) {
-            let borderRect = bounds.insetBy(dx: 0.75, dy: 0.75)
-            let path = NSBezierPath(roundedRect: borderRect, xRadius: 4, yRadius: 4)
-            let dash: [CGFloat] = [4, 3]
+            let inv = 1.0 / max(0.05, visualScale)
+            let borderRect = bounds.insetBy(dx: 0.75 * inv, dy: 0.75 * inv)
+            let path = NSBezierPath(roundedRect: borderRect, xRadius: 4.0 * inv, yRadius: 4.0 * inv)
+            let dash: [CGFloat] = [4.0 * inv, 3.0 * inv]
             path.setLineDash(dash, count: 2, phase: 0)
-            path.lineWidth = 1.0
+            path.lineWidth = 1.0 * inv
             AnnotatingPDFView.selectionAccent.withAlphaComponent(0.85).setStroke()
             path.stroke()
             super.draw(dirtyRect)
@@ -946,7 +948,18 @@ final class AnnotatingPDFView: PDFView {
             notifyAnnotationChange(on: page)
         }
 
-        let editor = InlineTextEditor(frame: NSRect(x: 0, y: 0, width: 120, height: 32))
+        // Explicitly construct TextKit 1 so macOS 12-15 never switches to TextKit 2
+        let textStorage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        layoutManager.usesFontLeading = true
+        let textContainer = NSTextContainer(containerSize: NSSize(width: 200, height: CGFloat.greatestFiniteMagnitude))
+        textContainer.lineFragmentPadding = 0
+        textContainer.widthTracksTextView = false
+        textContainer.heightTracksTextView = false
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+
+        let editor = InlineTextEditor(frame: NSRect(x: 0, y: 0, width: 120, height: 32), textContainer: textContainer)
         editor.drawsBackground = false
         editor.backgroundColor = .clear
         editor.isRichText = false
@@ -954,9 +967,10 @@ final class AnnotatingPDFView: PDFView {
         editor.isFieldEditor = false
         editor.isVerticallyResizable = false
         editor.isHorizontallyResizable = false
-        editor.textContainer?.lineFragmentPadding = 0
-        editor.textContainer?.widthTracksTextView = false
-        editor.textContainer?.heightTracksTextView = false
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
         editor.string = initial
 
         editor.onCommit = { [weak self] in
@@ -1003,36 +1017,44 @@ final class AnnotatingPDFView: PDFView {
             topLeft: session.topLeft
         )
         let vr = overlay.convert(convert(pageRect, from: session.page), from: self)
-        let effectiveScale = effectiveScale(forPageRect: pageRect, viewRect: vr, on: session.page)
-        let scaledFont = AnnotationFactory.freeTextFont(size: max(6.0, session.fontSize * effectiveScale))
+        let safeScale = max(0.05, effectiveScale(forPageRect: pageRect, viewRect: vr, on: session.page))
+        let font = AnnotationFactory.freeTextFont(size: session.fontSize)
 
         let para = NSMutableParagraphStyle()
         para.alignment = session.alignment
         para.lineBreakMode = .byWordWrapping
 
-        editor.font = scaledFont
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: session.color,
+            .paragraphStyle: para
+        ]
+
+        editor.font = font
         editor.textColor = session.color
         editor.insertionPointColor = session.color
         editor.alignment = session.alignment
         editor.defaultParagraphStyle = para
-        editor.typingAttributes = [
-            .font: scaledFont,
-            .foregroundColor: session.color,
-            .paragraphStyle: para
-        ]
+        editor.typingAttributes = attrs
         if let storage = editor.textStorage, storage.length > 0 {
-            storage.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: storage.length))
+            storage.addAttributes(attrs, range: NSRange(location: 0, length: storage.length))
         }
 
-        let insetX = AnnotationFactory.freeTextInsetX * effectiveScale
-        let insetY = AnnotationFactory.freeTextInsetY * effectiveScale
+        let insetX = AnnotationFactory.freeTextInsetX
+        let insetY = AnnotationFactory.freeTextInsetY
         editor.textContainerInset = NSSize(width: insetX, height: insetY)
         editor.textContainer?.lineFragmentPadding = 0
         editor.textContainer?.containerSize = NSSize(
-            width: max(1.0, vr.width - insetX * 2.0),
+            width: max(1.0, pageRect.width - insetX * 2.0),
             height: CGFloat.greatestFiniteMagnitude
         )
+        editor.layoutManager?.usesFontLeading = true
+        editor.visualScale = safeScale
         editor.frame = vr
+        editor.bounds = NSRect(x: 0, y: 0, width: vr.width / safeScale, height: vr.height / safeScale)
+        if let tc = editor.textContainer {
+            editor.layoutManager?.ensureLayout(for: tc)
+        }
         editor.needsDisplay = true
     }
 
@@ -1041,24 +1063,28 @@ final class AnnotatingPDFView: PDFView {
         inlineEdit = nil
         session.editor.removeFromSuperview()
 
-        let trimmed = session.editor.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isEmpty = session.editor.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        var committedText = session.editor.string
+        while let last = committedText.last, last.isNewline {
+            committedText.removeLast()
+        }
         if let existing = session.existing {
             existing.shouldDisplay = true
-            if trimmed.isEmpty {
+            if isEmpty {
                 removeAnnotations([(session.page, existing)], name: "Delete Text")
             } else {
                 let oldText = existing.contents ?? ""
                 let oldFontSize = existing.font?.pointSize ?? session.fontSize
                 let oldColor = existing.fontColor ?? session.color
                 let styleChanged = abs(oldFontSize - session.fontSize) > 0.1 || !oldColor.isEqual(session.color)
-                if trimmed != oldText || styleChanged {
-                    setFreeText(existing, on: session.page, text: trimmed, fontSize: session.fontSize, color: session.color, name: "Edit Text")
+                if committedText != oldText || styleChanged {
+                    setFreeText(existing, on: session.page, text: committedText, fontSize: session.fontSize, color: session.color, name: "Edit Text")
                 } else {
                     notifyAnnotationChange(on: session.page)
                 }
             }
-        } else if !trimmed.isEmpty {
-            let annotation = AnnotationFactory.freeText(trimmed, at: session.topLeft, fontSize: session.fontSize, color: session.color)
+        } else if !isEmpty {
+            let annotation = AnnotationFactory.freeText(committedText, at: session.topLeft, fontSize: session.fontSize, color: session.color)
             addAnnotations([(session.page, annotation)], name: "Add Text")
             selectedItems = [(annotation, session.page)]
             overlay.needsDisplay = true

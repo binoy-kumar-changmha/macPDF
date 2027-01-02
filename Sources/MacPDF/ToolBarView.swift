@@ -1027,19 +1027,19 @@ final class ToolBarView: NSVisualEffectView {
 
         // 1. Navigation Capsule
         sidebarButton.toolTip = nil
-        sidebarButton.setAccessibilityHelp("Toggle Sidebar (B or ⌥⌘S)")
+        sidebarButton.setAccessibilityHelp("Sidebar — Press B")
         sidebarButton.onHoverChanged = { [weak self, weak sidebarButton] hovering in
             guard let self, let btn = sidebarButton else { return }
-            self.onShortcutHover?("Sidebar", ["B", "⌥⌘S"], btn, hovering)
+            self.onShortcutHover?("Sidebar", ["B"], btn, hovering)
         }
         sidebarButton.target = self
         sidebarButton.action = #selector(sidebarTapped)
 
         pageOverviewButton.toolTip = nil
-        pageOverviewButton.setAccessibilityHelp("Page Grid & Extract Pages (G or ⌥⌘G)")
+        pageOverviewButton.setAccessibilityHelp("Page Grid — Press G")
         pageOverviewButton.onHoverChanged = { [weak self, weak pageOverviewButton] hovering in
             guard let self, let btn = pageOverviewButton else { return }
-            self.onShortcutHover?("Page Grid", ["G", "⌥⌘G"], btn, hovering)
+            self.onShortcutHover?("Page Grid", ["G"], btn, hovering)
         }
         pageOverviewButton.target = self
         pageOverviewButton.action = #selector(pageOverviewTapped)
@@ -1061,7 +1061,7 @@ final class ToolBarView: NSVisualEffectView {
             btn.toolTip = nil
             let hintKeys = tool.hoverShortcutKeys
             let hintTitle = tool.title
-            btn.setAccessibilityHelp("\(hintTitle) (\(hintKeys.joined(separator: " / "))) — Click again or press Esc for Mouse mode")
+            btn.setAccessibilityHelp(hintKeys.first.map { "\(hintTitle) — Press \($0)" } ?? hintTitle)
             btn.onHoverChanged = { [weak self, weak btn] hovering in
                 guard let self, let btn else { return }
                 self.onShortcutHover?(hintTitle, hintKeys, btn, hovering)
@@ -1156,7 +1156,7 @@ final class ToolBarView: NSVisualEffectView {
         ])
         sizeIconView.imageScaling = .scaleProportionallyUpOrDown
         sizeIconView.toolTip = nil
-        sizeIconView.setAccessibilityHelp("Stroke / Text Size ([ / ])")
+        sizeIconView.setAccessibilityHelp("Size Slider — Press [ or ]")
 
         sizeSlider.cell = GoldenGateSliderCell()
         sizeSlider.translatesAutoresizingMaskIntoConstraints = false
@@ -1168,7 +1168,7 @@ final class ToolBarView: NSVisualEffectView {
         sizeSlider.target = self
         sizeSlider.action = #selector(sizeSliderChanged(_:))
         sizeSlider.toolTip = nil
-        sizeSlider.setAccessibilityHelp("Adjust Tool Size ([ smaller, ] larger)")
+        sizeSlider.setAccessibilityHelp("Size Slider — Press [ or ]")
 
         sizeValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
         sizeValueLabel.alignment = .right
@@ -1214,7 +1214,7 @@ final class ToolBarView: NSVisualEffectView {
         pageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         zoomOutButton.toolTip = nil
-        zoomOutButton.setAccessibilityHelp("Zoom Out (⌘-)")
+        zoomOutButton.setAccessibilityHelp("Zoom Out — Press ⌘-")
         zoomOutButton.onHoverChanged = { [weak self, weak zoomOutButton] hovering in
             guard let self, let btn = zoomOutButton else { return }
             self.onShortcutHover?("Zoom Out", ["⌘-"], btn, hovering)
@@ -1223,7 +1223,7 @@ final class ToolBarView: NSVisualEffectView {
         zoomOutButton.action = #selector(zoomOutTapped)
 
         zoomInButton.toolTip = nil
-        zoomInButton.setAccessibilityHelp("Zoom In (⌘=)")
+        zoomInButton.setAccessibilityHelp("Zoom In — Press ⌘=")
         zoomInButton.onHoverChanged = { [weak self, weak zoomInButton] hovering in
             guard let self, let btn = zoomInButton else { return }
             self.onShortcutHover?("Zoom In", ["⌘="], btn, hovering)
@@ -1232,7 +1232,7 @@ final class ToolBarView: NSVisualEffectView {
         zoomInButton.action = #selector(zoomInTapped)
 
         fitButton.toolTip = nil
-        fitButton.setAccessibilityHelp("Zoom to Fit (⌘0)")
+        fitButton.setAccessibilityHelp("Zoom Fit — Press ⌘0")
         fitButton.onHoverChanged = { [weak self, weak fitButton] hovering in
             guard let self, let btn = fitButton else { return }
             self.onShortcutHover?("Zoom Fit", ["⌘0"], btn, hovering)
@@ -1241,10 +1241,10 @@ final class ToolBarView: NSVisualEffectView {
         fitButton.action = #selector(fitTapped)
 
         collapseToolbarButton.toolTip = nil
-        collapseToolbarButton.setAccessibilityHelp("Hide Toolbar (⌥⌘T)")
+        collapseToolbarButton.setAccessibilityHelp("Hide Toolbar — Press N")
         collapseToolbarButton.onHoverChanged = { [weak self, weak collapseToolbarButton] hovering in
             guard let self, let btn = collapseToolbarButton else { return }
-            self.onShortcutHover?("Hide Toolbar", ["⌥⌘T"], btn, hovering)
+            self.onShortcutHover?("Hide Toolbar", ["N"], btn, hovering)
         }
         collapseToolbarButton.target = self
         collapseToolbarButton.action = #selector(collapseToolbarTapped)

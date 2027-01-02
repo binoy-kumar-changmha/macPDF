@@ -556,21 +556,51 @@ enum AnnotationFactory {
         CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
     }
 
-    static func measureFreeTextBounds(text: String, fontSize: CGFloat, topLeft: CGPoint) -> CGRect {
+    static func makeFreeTextLayout(
+        text: String,
+        fontSize: CGFloat,
+        maxContentWidth: CGFloat,
+        color: NSColor = .black,
+        alignment: NSTextAlignment = .left
+    ) -> (storage: NSTextStorage, layoutManager: NSLayoutManager, textContainer: NSTextContainer) {
         let font = freeTextFont(size: fontSize)
         let para = NSMutableParagraphStyle()
-        para.alignment = .left
+        para.alignment = alignment
         para.lineBreakMode = .byWordWrapping
-        let sample = text.isEmpty ? " " : (text.hasSuffix("\n") ? text + " " : text)
-        let attr = NSAttributedString(string: sample, attributes: [.font: font, .paragraphStyle: para])
-        let contentMaxWidth = max(16.0, freeTextMaxWidth - freeTextInsetX * 2)
-        let rect = attr.boundingRect(
-            with: NSSize(width: contentMaxWidth, height: 10000),
-            options: [.usesLineFragmentOrigin, .usesFontLeading]
+        let fc = color.usingColorSpace(.sRGB) ?? color
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: fc,
+            .paragraphStyle: para
+        ]
+        let storage = NSTextStorage(string: text, attributes: attrs)
+        let layoutManager = NSLayoutManager()
+        layoutManager.usesFontLeading = true
+        let textContainer = NSTextContainer(
+            containerSize: NSSize(width: max(1.0, maxContentWidth), height: CGFloat.greatestFiniteMagnitude)
         )
+        textContainer.lineFragmentPadding = 0
+        layoutManager.addTextContainer(textContainer)
+        storage.addLayoutManager(layoutManager)
+        layoutManager.ensureLayout(for: textContainer)
+        return (storage, layoutManager, textContainer)
+    }
+
+    static func measureFreeTextBounds(text: String, fontSize: CGFloat, topLeft: CGPoint) -> CGRect {
+        let font = freeTextFont(size: fontSize)
+        let sample = text.isEmpty ? " " : (text.hasSuffix("\n") ? text + " " : text)
+        let contentMaxWidth = max(16.0, freeTextMaxWidth - freeTextInsetX * 2.0)
+        let (storage, layoutManager, textContainer) = makeFreeTextLayout(
+            text: sample,
+            fontSize: fontSize,
+            maxContentWidth: contentMaxWidth
+        )
+        let usedRect = withExtendedLifetime(storage) {
+            layoutManager.usedRect(for: textContainer)
+        }
         let singleLineHeight = ceil(font.ascender - font.descender + font.leading)
-        let width = max(44.0, min(freeTextMaxWidth, ceil(rect.width) + freeTextInsetX * 2 + 4.0))
-        let height = max(singleLineHeight + freeTextInsetY * 2, ceil(rect.height) + freeTextInsetY * 2)
+        let width = max(44.0, min(freeTextMaxWidth, ceil(usedRect.width) + freeTextInsetX * 2.0 + 4.0))
+        let height = max(singleLineHeight + freeTextInsetY * 2.0, ceil(usedRect.height) + freeTextInsetY * 2.0)
         return CGRect(
             x: topLeft.x,
             y: topLeft.y - height,
@@ -589,42 +619,36 @@ enum AnnotationFactory {
         context ctx: CGContext
     ) {
         guard !text.isEmpty, bounds.width > 0.5, bounds.height > 0.5 else { return }
+        let safeScale = max(0.01, scale)
+        let pdfWidth = bounds.width / safeScale
+        let contentWidth = max(1.0, pdfWidth - freeTextInsetX * 2.0)
+        let (storage, layoutManager, textContainer) = makeFreeTextLayout(
+            text: text,
+            fontSize: fontSize,
+            maxContentWidth: contentWidth,
+            color: color,
+            alignment: alignment
+        )
 
         ctx.saveGState()
         ctx.setBlendMode(.normal)
-        // Flip local coordinate system so (0, 0) is top-left of bounds with +Y going down
+        // Map local (0, 0) to top-left of bounds with +Y downward, in 1x PDF point units
         ctx.translateBy(x: bounds.minX, y: bounds.maxY)
-        ctx.scaleBy(x: 1, y: -1)
+        ctx.scaleBy(x: safeScale, y: -safeScale)
 
+        NSGraphicsContext.saveGraphicsState()
         let nsGC = NSGraphicsContext(cgContext: ctx, flipped: true)
-        let prev = NSGraphicsContext.current
         NSGraphicsContext.current = nsGC
-
-        let font = freeTextFont(size: fontSize * scale)
-        let fc = color.usingColorSpace(.sRGB) ?? color
-        let para = NSMutableParagraphStyle()
-        para.alignment = alignment
-        para.lineBreakMode = .byWordWrapping
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: fc,
-            .paragraphStyle: para
-        ]
-        let ix = freeTextInsetX * scale
-        let iy = freeTextInsetY * scale
-        let drawRect = CGRect(
-            x: ix,
-            y: iy,
-            width: max(1, bounds.width - ix * 2),
-            height: max(1, bounds.height - iy * 2)
-        )
-        (text as NSString).draw(
-            with: drawRect,
-            options: [.usesLineFragmentOrigin, .usesFontLeading],
-            attributes: attrs
-        )
-
-        NSGraphicsContext.current = prev
+        withExtendedLifetime(storage) {
+            let glyphRange = layoutManager.glyphRange(for: textContainer)
+            if glyphRange.length > 0 {
+                layoutManager.drawGlyphs(
+                    forGlyphRange: glyphRange,
+                    at: NSPoint(x: freeTextInsetX, y: freeTextInsetY)
+                )
+            }
+        }
+        NSGraphicsContext.restoreGraphicsState()
         ctx.restoreGState()
     }
 

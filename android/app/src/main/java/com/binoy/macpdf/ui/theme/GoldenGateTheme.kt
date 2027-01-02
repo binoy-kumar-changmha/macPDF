@@ -43,13 +43,13 @@ object GoldenGateColors {
     val OnSurfaceVariantLight = Color(0xFF5D564F)
     val OutlineLight = Color(0xFFC8C1B8)
 
-    val CanvasDark = Color(0xFF181717)
-    val SurfaceDark = Color(0xFF211F1E)
-    val SurfaceContainerDark = Color(0xFF292624)
-    val SurfaceContainerHighDark = Color(0xFF34302D)
-    val OnSurfaceDark = Color(0xFFF4EFEA)
-    val OnSurfaceVariantDark = Color(0xFFBDB4AA)
-    val OutlineDark = Color(0xFF49433E)
+    val CanvasDark = Color(0xFF000000)
+    val SurfaceDark = Color(0xFF0C0C0E)
+    val SurfaceContainerDark = Color(0xFF151519)
+    val SurfaceContainerHighDark = Color(0xFF202026)
+    val OnSurfaceDark = Color(0xFFF6F3EF)
+    val OnSurfaceVariantDark = Color(0xFFB3ADA5)
+    val OutlineDark = Color(0xFF33333C)
 
     val SepiaCanvas = Color(0xFFD8CEBC)
 }
@@ -97,7 +97,7 @@ private val DarkColors = darkColorScheme(
     surfaceContainer = GoldenGateColors.SurfaceContainerDark,
     surfaceContainerHigh = GoldenGateColors.SurfaceContainerHighDark,
     outline = GoldenGateColors.OutlineDark,
-    outlineVariant = Color(0xFF3A3531),
+    outlineVariant = Color(0xFF23232B),
     error = Color(0xFFEF5350),
     onError = Color(0xFF280000)
 )
@@ -143,7 +143,7 @@ private val GoldenGateShapes = Shapes(
 
 @Composable
 fun GoldenGateTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColors else LightColors

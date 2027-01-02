@@ -8,11 +8,13 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.coroutines.coroutineContext
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -61,6 +63,19 @@ class PdfRenderEngine : AutoCloseable {
     }
 
     /**
+     * Synchronously returns a cached full-page bitmap if already rendered, avoiding any
+     * white-frame flicker during fast scrolling or screen rotation.
+     */
+    fun getCachedPage(
+        pageIndex: Int,
+        scale: Float = 1.75f,
+        maxDimPx: Int = 1920
+    ): Bitmap? {
+        val cacheKey = "base_${pageIndex}_${(scale * 100).roundToInt()}_$maxDimPx"
+        return bitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }
+    }
+
+    /**
      * Renders a full page bitmap at [scale] (default `2.0f` for crisp phone display),
      * capping longest dimension to [maxDimPx] to prevent OOM on oversized pages.
      */
@@ -69,10 +84,12 @@ class PdfRenderEngine : AutoCloseable {
         scale: Float = 2.0f,
         maxDimPx: Int = 2400
     ): Bitmap? = withContext(Dispatchers.IO) {
+        coroutineContext.ensureActive()
         val cacheKey = "base_${pageIndex}_${(scale * 100).roundToInt()}_$maxDimPx"
         bitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 
         mutex.withLock {
+            coroutineContext.ensureActive()
             bitmapCache.get(cacheKey)?.takeIf { !it.isRecycled }?.let { return@withLock it }
             val r = renderer ?: return@withLock null
             if (pageIndex < 0 || pageIndex >= r.pageCount) return@withLock null

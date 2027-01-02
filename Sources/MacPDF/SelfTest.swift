@@ -1317,6 +1317,18 @@ enum SelfTest {
             pump(0.05)
             check(sidebarInitial >= 120, "Sidebar restored after B toggle")
 
+            // N / n toggles foldable toolbar and Command-N is ignored
+            check(!wc.isToolbarCollapsed, "Toolbar starts expanded before N shortcut test")
+            if let ev = makeKeyEvent("n") { check(wc.handleSingleKeyShortcut(ev), "Shortcut n collapses toolbar") }
+            pump(0.35)
+            check(wc.isToolbarCollapsed, "Toolbar collapsed after pressing n")
+            if let ev = makeKeyEvent("N") { check(wc.handleSingleKeyShortcut(ev), "Shortcut N expands toolbar") }
+            pump(0.35)
+            check(!wc.isToolbarCollapsed, "Toolbar expanded after pressing N")
+            if let ev = makeKeyEvent("n", flags: [.command]) {
+                check(!wc.handleSingleKeyShortcut(ev), "⌘N is NOT consumed by single-key handler")
+            }
+
             // Command-modified shortcuts (⌘H/⌘P/⌘S/⌘T) must NOT be intercepted
             for ch in ["h", "p", "s", "t"] {
                 if let ev = makeKeyEvent(ch, flags: [.command]) {
@@ -1324,13 +1336,20 @@ enum SelfTest {
                 }
             }
 
+            // Every toolbar tool has exactly ONE clean shortcut key on hover (no duplicates)
+            check(Tool.toolbarTools.allSatisfy { $0.hoverShortcutKeys.count == 1 }, "All toolbar tools have exactly one hover shortcut key")
+
             // Floating Golden Gate hover shortcut badge checks
-            wc.showShortcutHintForTest(title: "Highlight", keys: ["H", "⌘1"], anchor: wc.toolbar.sizeCapsuleForTest)
-            check(wc.shortcutHintTextForTest == "Highlight [H, ⌘1]", "Hover badge displays Highlight [H, ⌘1]")
-            wc.showShortcutHintForTest(title: "Eraser", keys: ["R", "E", "⌘8"], anchor: wc.toolbar.sizeCapsuleForTest)
-            check(wc.shortcutHintTextForTest == "Eraser [R, E, ⌘8]", "Hover badge displays Eraser [R, E, ⌘8]")
+            wc.showShortcutHintForTest(title: "Highlight", keys: ["H"], anchor: wc.toolbar.sizeCapsuleForTest)
+            check(wc.shortcutHintTextForTest == "Highlight · Press H", "Hover badge displays Highlight · Press H")
+            wc.showShortcutHintForTest(title: "Pen", keys: ["P"], anchor: wc.toolbar.sizeCapsuleForTest)
+            check(wc.shortcutHintTextForTest == "Pen · Press P", "Hover badge displays Pen · Press P")
+            wc.showShortcutHintForTest(title: "Eraser", keys: ["R"], anchor: wc.toolbar.sizeCapsuleForTest)
+            check(wc.shortcutHintTextForTest == "Eraser · Press R", "Hover badge displays Eraser · Press R")
+            wc.showShortcutHintForTest(title: "Hide Toolbar", keys: ["N"], anchor: wc.toolbar.sizeCapsuleForTest)
+            check(wc.shortcutHintTextForTest == "Hide Toolbar · Press N", "Hover badge displays Hide Toolbar · Press N")
             wc.showShortcutHintForTest(title: "Size Slider", keys: ["[", "]"], anchor: wc.toolbar.sizeCapsuleForTest)
-            check(wc.shortcutHintTextForTest == "Size Slider [[, ]]", "Hover badge displays Size Slider [[, ]]")
+            check(wc.shortcutHintTextForTest == "Size Slider · Press [ / ]", "Hover badge displays Size Slider · Press [ / ]")
 
             ToolState.shared.tool = .select
         }
@@ -1448,24 +1467,38 @@ enum SelfTest {
         ) {
             check(!wc.handleSingleKeyShortcut(inlineEv) && ToolState.shared.tool == .text, "single-key shortcut H ignored while typing inside inline text editor")
         }
+        if let inlineN = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "n",
+            charactersIgnoringModifiers: "n",
+            isARepeat: false,
+            keyCode: 45
+        ) {
+            check(!wc.handleSingleKeyShortcut(inlineN) && !wc.isToolbarCollapsed, "single-key shortcut N ignored while typing inside inline text editor")
+        }
         var preCommitTopLeft: CGPoint?
         var preCommitFontSize: CGFloat?
         if let editor = pdfView.activeInlineEditorForTest {
             check(!editor.drawsBackground, "inline text box is transparent")
             editor.string = "Review Bayes formula!"
             editor.didChangeText()
-            let scale = pdfView.scaleFactor
-            let expectedInsetX = AnnotationFactory.freeTextInsetX * scale
+            check(editor.layoutManager != nil && editor.layoutManager?.usesFontLeading == true, "inline editor uses TextKit 1 NSLayoutManager with usesFontLeading")
             check(editor.font?.fontName == "Helvetica", "inline editor font is Helvetica (got \(editor.font?.fontName ?? "nil"))")
+            check(abs((editor.font?.pointSize ?? 0) - 18.0) < 0.01, "inline editor font size is unscaled PDF pt 18.0 (got \(editor.font?.pointSize ?? 0))")
             check(editor.textContainer?.lineFragmentPadding == 0, "inline editor lineFragmentPadding is 0 (got \(editor.textContainer?.lineFragmentPadding ?? -1))")
             check(
-                abs(editor.textContainerInset.width - expectedInsetX) < 0.5,
-                "inline editor textContainerInset.width matches freeTextInsetX*scale (\(editor.textContainerInset.width) vs \(expectedInsetX))"
+                abs(editor.textContainerInset.width - AnnotationFactory.freeTextInsetX) < 0.01,
+                "inline editor textContainerInset.width matches freeTextInsetX (\(editor.textContainerInset.width) vs \(AnnotationFactory.freeTextInsetX))"
             )
             if let overlay = editor.superview {
                 let topLeftInPDFView = pdfView.convert(NSPoint(x: editor.frame.minX, y: editor.frame.maxY), from: overlay)
                 preCommitTopLeft = pdfView.convert(topLeftInPDFView, to: page0)
-                preCommitFontSize = (editor.font?.pointSize ?? 0) / scale
+                preCommitFontSize = editor.font?.pointSize ?? 0
             }
             sendReturnKey(to: editor)
         }
@@ -1484,11 +1517,93 @@ enum SelfTest {
                 "committed CrispFreeTextAnnotation preserves exact topLeft within 0.5pt (pre=\(preTL), post=\(postTL))"
             )
             check(
-                abs(postFS - preFS) < 0.5,
-                "committed CrispFreeTextAnnotation preserves exact fontSize within 0.5pt (pre=\(preFS), post=\(postFS))"
+                abs(postFS - preFS) < 0.01,
+                "committed CrispFreeTextAnnotation preserves exact fontSize within 0.01pt (pre=\(preFS), post=\(postFS))"
             )
         } else {
             check(false, "captured pre-commit inline editor topLeft/fontSize")
+        }
+
+        // Pixel-level parity check: Live CrispFreeTextAnnotation vs Drag Preview vs Baked Dual-Layer PDF
+        do {
+            let sampleText = "Review Bayes Theorem formula carefully across two wrapped lines!"
+            let pMedia = CGRect(x: 0, y: 0, width: 612, height: 792)
+            let testColor = NSColor(srgbRed: 0.10, green: 0.20, blue: 0.80, alpha: 1.0)
+            let ftAnn = AnnotationFactory.freeText(sampleText, at: CGPoint(x: 80, y: 650), fontSize: 18, color: testColor)
+
+            let scale: CGFloat = 2.0
+            let bw = Int(pMedia.width * scale)
+            let bh = Int(pMedia.height * scale)
+            let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+            let bInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+
+            func inkBBox(_ img: CGImage) -> CGRect {
+                var buf = [UInt8](repeating: 255, count: bw * bh * 4)
+                guard let ctx = CGContext(data: &buf, width: bw, height: bh, bitsPerComponent: 8, bytesPerRow: bw * 4, space: cs, bitmapInfo: bInfo) else {
+                    return .zero
+                }
+                ctx.draw(img, in: CGRect(x: 0, y: 0, width: bw, height: bh))
+                var minX = bw, minY = bh, maxX = -1, maxY = -1
+                for y in 0..<bh {
+                    for x in 0..<bw {
+                        let o = (y * bw + x) * 4
+                        if buf[o] < 230 || buf[o + 1] < 230 || buf[o + 2] < 230 {
+                            minX = min(minX, x); minY = min(minY, y)
+                            maxX = max(maxX, x); maxY = max(maxY, y)
+                        }
+                    }
+                }
+                return maxX >= minX ? CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1) : .zero
+            }
+
+            let whitePDF = NSMutableData()
+            var mb = pMedia
+            if let cons = CGDataConsumer(data: whitePDF), let wctx = CGContext(consumer: cons, mediaBox: &mb, nil) {
+                wctx.beginPDFPage(nil)
+                wctx.setFillColor(NSColor.white.cgColor)
+                wctx.fill(pMedia)
+                wctx.endPDFPage()
+                wctx.closePDF()
+            }
+            if let testDoc = PDFDocument(data: whitePDF as Data), let tPage = testDoc.page(at: 0) {
+                tPage.addAnnotation(ftAnn)
+
+                let liveCtx = CGContext(data: nil, width: bw, height: bh, bitsPerComponent: 8, bytesPerRow: bw * 4, space: cs, bitmapInfo: bInfo)!
+                liveCtx.setFillColor(NSColor.white.cgColor); liveCtx.fill(CGRect(x: 0, y: 0, width: bw, height: bh))
+                liveCtx.scaleBy(x: scale, y: scale)
+                ftAnn.draw(with: .mediaBox, in: liveCtx)
+                let liveBox = inkBBox(liveCtx.makeImage()!)
+
+                let dragCtx = CGContext(data: nil, width: bw, height: bh, bitsPerComponent: 8, bytesPerRow: bw * 4, space: cs, bitmapInfo: bInfo)!
+                dragCtx.setFillColor(NSColor.white.cgColor); dragCtx.fill(CGRect(x: 0, y: 0, width: bw, height: bh))
+                let sBounds = CGRect(x: ftAnn.bounds.minX * scale, y: ftAnn.bounds.minY * scale, width: ftAnn.bounds.width * scale, height: ftAnn.bounds.height * scale)
+                AnnotationFactory.drawFreeTextContent(text: sampleText, in: sBounds, fontSize: 18, color: testColor, alignment: .left, scale: scale, context: dragCtx)
+                let dragBox = inkBBox(dragCtx.makeImage()!)
+
+                if let encoded = PDFDualLayerCodec.encode(document: testDoc, includeEditableState: true),
+                   let reopened = PDFDocument(data: encoded.data),
+                   let rPage = reopened.page(at: 0) {
+                    let bakedCtx = CGContext(data: nil, width: bw, height: bh, bitsPerComponent: 8, bytesPerRow: bw * 4, space: cs, bitmapInfo: bInfo)!
+                    bakedCtx.setFillColor(NSColor.white.cgColor); bakedCtx.fill(CGRect(x: 0, y: 0, width: bw, height: bh))
+                    bakedCtx.scaleBy(x: scale, y: scale)
+                    rPage.draw(with: .mediaBox, to: bakedCtx)
+                    let bakedBox = inkBBox(bakedCtx.makeImage()!)
+
+                    check(liveBox.width > 50 && liveBox.height > 20, "FreeText live pixel box is non-empty (\(liveBox))")
+                    check(
+                        abs(dragBox.minX - liveBox.minX) <= 1 && abs(dragBox.minY - liveBox.minY) <= 1 &&
+                        abs(dragBox.width - liveBox.width) <= 1 && abs(dragBox.height - liveBox.height) <= 1,
+                        "FreeText LIVE vs DRAG pixel parity <= 1px (live=\(liveBox), drag=\(dragBox))"
+                    )
+                    check(
+                        abs(bakedBox.minX - liveBox.minX) <= 1 && abs(bakedBox.minY - liveBox.minY) <= 1 &&
+                        abs(bakedBox.width - liveBox.width) <= 1 && abs(bakedBox.height - liveBox.height) <= 1,
+                        "FreeText LIVE vs BAKED PDF pixel parity <= 1px (live=\(liveBox), baked=\(bakedBox))"
+                    )
+                } else {
+                    check(false, "FreeText dual-layer encode succeeded for pixel parity check")
+                }
+            }
         }
 
         // Edit existing inline note by clicking it

@@ -1,17 +1,32 @@
 package com.binoy.macpdf
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalView
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import com.binoy.macpdf.data.update.UpdateNotificationHelper
 import com.binoy.macpdf.domain.model.ReadingTheme
 import com.binoy.macpdf.ui.components.HomeRecentScreen
 import com.binoy.macpdf.ui.reader.PasswordPromptDialog
@@ -24,14 +39,46 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         handleIncomingIntent(intent)
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
             val darkTheme = when {
                 uiState.activeDocument != null -> uiState.readingTheme == ReadingTheme.DARK
-                else -> isSystemInDarkTheme()
+                else -> true
+            }
+
+            val view = LocalView.current
+            if (!view.isInEditMode) {
+                SideEffect {
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    controller.isAppearanceLightStatusBars = !darkTheme
+                    controller.isAppearanceLightNavigationBars = !darkTheme
+                }
+            }
+
+            val notifPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { _ -> }
+
+            LaunchedEffect(Unit) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    val prefs = getSharedPreferences("macpdf_updates", Context.MODE_PRIVATE)
+                    val asked = prefs.getBoolean("asked_post_notifications", false)
+                    val granted = ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!asked && !granted) {
+                        prefs.edit().putBoolean("asked_post_notifications", true).apply()
+                        notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                viewModel.checkForUpdates(manual = false)
             }
 
             val openDocumentLauncher = rememberLauncherForActivityResult(
@@ -63,6 +110,10 @@ class MainActivity : ComponentActivity() {
                 if (activeDoc == null) {
                     HomeRecentScreen(
                         recentDocuments = uiState.recentDocuments,
+                        availableUpdate = uiState.availableUpdate,
+                        isCheckingUpdate = uiState.isCheckingUpdate,
+                        snackbarMessage = uiState.snackbarMessage,
+                        onConsumeSnackbar = { viewModel.consumeSnackbar() },
                         onOpenPdfClick = {
                             openDocumentLauncher.launch(arrayOf("application/pdf"))
                         },
@@ -74,6 +125,20 @@ class MainActivity : ComponentActivity() {
                         },
                         onRemoveRecentClick = { entry ->
                             viewModel.removeRecentDocument(entry)
+                        },
+                        onCheckUpdatesClick = {
+                            viewModel.checkForUpdates(manual = true)
+                        },
+                        onUpdateClick = {
+                            val manifest = uiState.availableUpdate
+                            if (manifest != null) {
+                                UpdateNotificationHelper.openDownloadUrl(this@MainActivity, manifest.apkUrl)
+                            } else {
+                                viewModel.openUpdateDialog()
+                            }
+                        },
+                        onDismissUpdateBanner = {
+                            viewModel.dismissUpdateBanner()
                         }
                     )
                 } else {
@@ -90,6 +155,9 @@ class MainActivity : ComponentActivity() {
                             viewModel.prepareShareIntent { shareIntent ->
                                 startActivity(shareIntent)
                             }
+                        },
+                        onCheckUpdatesClick = {
+                            viewModel.checkForUpdates(manual = true)
                         }
                     )
                 }
@@ -99,6 +167,39 @@ class MainActivity : ComponentActivity() {
                         state = prompt,
                         onSubmit = { pwd -> viewModel.openUri(prompt.uri, password = pwd) },
                         onDismiss = { viewModel.dismissPasswordPrompt() }
+                    )
+                }
+
+                val updateManifest = uiState.availableUpdate
+                if (uiState.showUpdateDialog && updateManifest != null) {
+                    AlertDialog(
+                        onDismissRequest = { viewModel.dismissUpdateDialog() },
+                        title = { Text("MacPDF v${updateManifest.versionName} Available") },
+                        text = {
+                            Text(
+                                updateManifest.releaseNotes.ifBlank {
+                                    "A newer version of MacPDF for Android is ready to download and install."
+                                }
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    viewModel.dismissUpdateDialog()
+                                    UpdateNotificationHelper.openDownloadUrl(
+                                        this@MainActivity,
+                                        updateManifest.apkUrl
+                                    )
+                                }
+                            ) {
+                                Text("Download APK")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { viewModel.dismissUpdateDialog() }) {
+                                Text("Later")
+                            }
+                        }
                     )
                 }
             }

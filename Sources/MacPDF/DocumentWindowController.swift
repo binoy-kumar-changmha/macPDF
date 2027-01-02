@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 private final class ShortcutHintBadgeView: NSView {
     private let titleLabel = NSTextField(labelWithString: "")
+    private let prefixLabel = NSTextField(labelWithString: "Press")
     private let keysStack = NSStackView()
     private let contentStack = NSStackView()
     private(set) var displaySummary: String = ""
@@ -24,16 +25,20 @@ private final class ShortcutHintBadgeView: NSView {
         titleLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
         titleLabel.textColor = GoldenGateTheme.labelPrimary
 
+        prefixLabel.font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        prefixLabel.textColor = GoldenGateTheme.labelSecondary
+
         keysStack.orientation = .horizontal
         keysStack.alignment = .centerY
         keysStack.spacing = 3
 
         contentStack.orientation = .horizontal
         contentStack.alignment = .centerY
-        contentStack.spacing = 6
+        contentStack.spacing = 5
         contentStack.edgeInsets = NSEdgeInsets(top: 4, left: 9, bottom: 4, right: 8)
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.addArrangedSubview(titleLabel)
+        contentStack.addArrangedSubview(prefixLabel)
         contentStack.addArrangedSubview(keysStack)
         addSubview(contentStack)
 
@@ -56,6 +61,7 @@ private final class ShortcutHintBadgeView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         titleLabel.textColor = GoldenGateTheme.labelPrimary
+        prefixLabel.textColor = GoldenGateTheme.labelSecondary
         needsDisplay = true
     }
 
@@ -65,11 +71,33 @@ private final class ShortcutHintBadgeView: NSView {
             keysStack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
+        prefixLabel.isHidden = keys.isEmpty
         keysStack.isHidden = keys.isEmpty
-        for key in keys {
-            keysStack.addArrangedSubview(KeycapChipView(keyText: key))
+        if keys.count == 1 {
+            keysStack.addArrangedSubview(KeycapChipView(keyText: keys[0]))
+            displaySummary = "\(title) · Press \(keys[0])"
+        } else if keys.count == 2 {
+            keysStack.addArrangedSubview(KeycapChipView(keyText: keys[0]))
+            let sep = NSTextField(labelWithString: "/")
+            sep.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+            sep.textColor = GoldenGateTheme.labelTertiary
+            keysStack.addArrangedSubview(sep)
+            keysStack.addArrangedSubview(KeycapChipView(keyText: keys[1]))
+            displaySummary = "\(title) · Press \(keys[0]) / \(keys[1])"
+        } else if !keys.isEmpty {
+            for (idx, key) in keys.enumerated() {
+                if idx > 0 {
+                    let sep = NSTextField(labelWithString: "/")
+                    sep.font = NSFont.systemFont(ofSize: 10, weight: .regular)
+                    sep.textColor = GoldenGateTheme.labelTertiary
+                    keysStack.addArrangedSubview(sep)
+                }
+                keysStack.addArrangedSubview(KeycapChipView(keyText: key))
+            }
+            displaySummary = "\(title) · Press \(keys.joined(separator: " / "))"
+        } else {
+            displaySummary = title
         }
-        displaySummary = keys.isEmpty ? title : "\(title) [\(keys.joined(separator: ", "))]"
         layoutSubtreeIfNeeded()
         needsDisplay = true
     }
@@ -152,7 +180,7 @@ private final class RestoreToolbarPillView: NSButton {
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         alphaValue = 0.42
         setAccessibilityLabel("Show Toolbar")
-        setAccessibilityHelp("Show Toolbar (⌥⌘T)")
+        setAccessibilityHelp("Show Toolbar — Press N")
         toolTip = nil
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -460,7 +488,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         }
         restoreToolbarPill.onHoverChanged = { [weak self, weak restoreToolbarPill] hovering in
             guard let self, let pill = restoreToolbarPill else { return }
-            self.handleShortcutHover(title: "Show Toolbar", keys: ["⌥⌘T"], anchorView: pill, hovering: hovering)
+            self.handleShortcutHover(title: "Show Toolbar", keys: ["N"], anchorView: pill, hovering: hovering)
         }
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -806,6 +834,12 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
 
         if key == "g" {
             togglePageOverviewAction(nil)
+            return true
+        }
+
+        if key == "n" {
+            hideShortcutHint()
+            toggleToolbarAction(nil)
             return true
         }
 

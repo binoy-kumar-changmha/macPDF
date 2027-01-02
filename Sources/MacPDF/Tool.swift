@@ -125,15 +125,15 @@ enum Tool: Int, CaseIterable {
     var hoverShortcutKeys: [String] {
         switch self {
         case .select: return []
-        case .highlight: return ["H", "⌘1"]
-        case .underline: return ["U", "⌘2"]
-        case .strike: return ["K", "⌘3"]
-        case .pen: return ["P", "⌘4"]
-        case .marker: return ["M", "⌘5"]
-        case .text: return ["T", "⌘6"]
-        case .shape: return ["S", "⌘7"]
-        case .eraser: return ["R", "E", "⌘8"]
-        case .lasso: return ["A", "⌘9"]
+        case .highlight: return ["H"]
+        case .underline: return ["U"]
+        case .strike: return ["K"]
+        case .pen: return ["P"]
+        case .marker: return ["M"]
+        case .text: return ["T"]
+        case .shape: return ["S"]
+        case .eraser: return ["R"]
+        case .lasso: return ["A"]
         }
     }
 

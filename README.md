@@ -7,6 +7,15 @@ A fast, lightweight, native macOS & Android PDF reader and annotator — clean, 
 - **macOS (Apple Silicon — `MacPDF.dmg`)**: [Download `MacPDF.dmg`](https://github.com/binoy-kumar-changmha/macPDF/raw/main/releases/MacPDF.dmg) — open and drag **MacPDF.app** to **Applications**.
 - **Android (`MacPDF-Android.apk`)**: [Download `MacPDF-Android.apk`](https://github.com/binoy-kumar-changmha/macPDF/raw/main/releases/MacPDF-Android.apk) — install directly on your phone (compatible with MacPDF's dual-layer editable annotations!).
 
+## What's New in v2.4
+
+- **Android — True OLED Black Background (`#000000`)**: Pure `#000000` black default backdrop across the Home screen and Reader with crisp obsidian surfaces and Golden Gate International Orange accents (Light and Sepia modes remain toggleable).
+- **Android — Compact 2-Row Portrait Toolbar + Auto-Rotation Landscape Side Rail**: In portrait, all 10 annotation tools sit cleanly in a compact 2-row grid with zero horizontal scrolling. Rotating to landscape automatically switches the toolbar into a slim vertical side rail with a collapsible options popover, giving the PDF maximum reading height.
+- **Android — Faster Rendering & Smoother Drawing**: Added synchronous cached bitmap display on scroll/rotation, adjacent-page background prefetching, isolated canvas recomposition scopes, reused `Path` instances, and thinned ink drag points.
+- **Android — Automatic Update Notifications**: Built-in `UpdateChecker` checks [`releases/android-update.json`](https://raw.githubusercontent.com/binoy-kumar-changmha/macPDF/main/releases/android-update.json) on launch (and on demand via the update icon / Reader menu), posts an Android notification on newer releases, and displays an in-app update banner & download dialog. *(Note: Users on pre-v2.4.0 Android builds should install v2.4.0 once manually to enable automatic future notifications.)*
+- **macOS — Clean Hover Shortcut Notes & `N` Toolbar Shortcut**: Removed duplicate shortcut chips from hover notes so each control displays one crisp note (e.g., `Pen · Press P`, `Highlight · Press H`, `Eraser · Press R`, `Size Slider · Press [ / ]`, `Hide Toolbar · Press N`). Press **`N`** or **`n`** anytime to smoothly fold/unfold the navbar.
+- **macOS — Pixel-Locked Text Tool (0px Shift on Enter)**: Unified the inline text editor, `CrispFreeTextAnnotation`, drag preview, and baked dual-layer vector PDF rendering on one shared TextKit 1 `NSLayoutManager` in unscaled PDF-point coordinates so saved text renders identically to what you typed (`dx = 0.0 px, dy = 0.0 px`).
+
 ## What's New in v2.3
 
 - **Single-Key Shortcuts & Hover Shortcut Notes (macOS)**: Press **`H`** (Highlight), **`P`** (Pen), **`S`** (Shape), **`T`** (Text), **`R`** or **`E`** (Remover / Eraser), **`U`** (Underline), **`K`** (Strikethrough), **`M`** (Marker), **`A`** (Select Area), **`[`** / **`]`** (Size Slider down/up), **`B`** (Sidebar), and **`G`** (Page Grid) — pressing the active tool key again returns to Mouse mode. Hovering any toolbar control shows a sleek instant Golden Gate shortcut note badge!
@@ -51,14 +60,14 @@ A fast, lightweight, native macOS & Android PDF reader and annotator — clean, 
 
 | Action | Shortcut |
 | --- | --- |
-| Highlight / Underline / Strikethrough | `H` / `U` / `K` (or `⌘1` / `⌘2` / `⌘3`) |
-| Pen / Marker | `P` / `M` (or `⌘4` / `⌘5`) |
-| Inline Text Note | `T` (or `⌘6`) |
-| Shape (Box / Circle / Curved Arrow) | `S` (or `⌘7`) |
-| Eraser / Remover (Whole / Partial) | `R` or `E` (or `⌘8`) |
-| Select Area & Move | `A` (or `⌘9`) |
+| Highlight / Underline / Strikethrough | `H` / `U` / `K` |
+| Pen / Marker | `P` / `M` |
+| Inline Text Note | `T` |
+| Shape (Box / Circle / Curved Arrow) | `S` |
+| Eraser / Remover (Whole / Partial) | `R` (also accepts `E`) |
+| Select Area & Move | `A` |
 | Size Slider Down / Up | `[` / `]` (`Shift` = larger step) |
-| Toggle Toolbar (Foldable Navbar) | `⌥⌘T` |
+| Toggle Toolbar (Foldable Navbar) | `N` / `n` |
 | Return to Mouse Mode | `Esc` (or press active tool shortcut again) |
 | Nudge Selection | `Arrow Keys` (`Shift` + Arrow = 10 pt) |
 | Delete Selected Items | `Delete` / `Backspace` |
@@ -66,8 +75,8 @@ A fast, lightweight, native macOS & Android PDF reader and annotator — clean, 
 | Save / Save As / Print | `⌘S` / `⇧⌘S` / `⌘P` |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |
 | Zoom In / Out / Fit | `⌘=` / `⌘-` / `⌘0` (or pinch / `⌘`+Scroll) |
-| Toggle Sidebar | `B` (or `⌥⌘S`) |
-| Page Grid & Extract | `G` (or `⌥⌘G`) |
+| Toggle Sidebar | `B` |
+| Page Grid & Extract | `G` |
 | Extract Selected Pages… | `⇧⌘E` |
 | Export Flattened PDF (For Sharing)… | `⌥⇧⌘E` |
 
