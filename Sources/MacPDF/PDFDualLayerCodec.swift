@@ -1545,8 +1545,28 @@ enum PDFDualLayerCodec {
         return result
     }
 
+    static func rewriteOverlayResourcesWithEmptyRemapForTest(pdfData: Data) -> String? {
+        guard let ovPDF = parseClassicPDF(pdfData),
+              let ovPage = collectLeafPages(in: ovPDF).first,
+              let ovPageObj = ovPDF.objects[ovPage.objNum],
+              let ovPageDict = extractTopLevelDict(ovPageObj.rawBytes),
+              let resEntry = ovPageDict.entries.first(where: { $0.key == "/Resources" }) else {
+            return nil
+        }
+        let ovResRaw = Array(ovPageObj.rawBytes[resEntry.valStart..<resEntry.valEnd])
+        var nextObj = 100
+        let remap = remapReachableObjects(
+            from: ovResRaw,
+            in: ovPDF,
+            allocObjNum: { defer { nextObj += 1 }; return nextObj },
+            putObject: { _, _ in }
+        )
+        guard remap.isEmpty else { return nil }
+        let rewritten = rewriteIndirectRefs(in: ovResRaw, remap: remap)
+        return String(bytes: rewritten, encoding: .isoLatin1)
+    }
+
     private static func rewriteIndirectRefs(in bytes: [UInt8], remap: [Int: Int]) -> [UInt8] {
-        guard !remap.isEmpty else { return bytes }
         var out: [UInt8] = []
         out.reserveCapacity(bytes.count + 64)
         var i = 0
@@ -1587,7 +1607,7 @@ enum PDFDualLayerCodec {
                     if let mapped = remap[ref.objNum] {
                         out.append(contentsOf: "\(mapped) 0 R".utf8)
                     } else {
-                        out.append(contentsOf: bytes[i..<ref.endIndex])
+                        out.append(contentsOf: "null".utf8)
                     }
                     i = ref.endIndex
                     continue
@@ -1659,7 +1679,7 @@ enum PDFDualLayerCodec {
                 pos = skipWhitespaceAndComments(bytes, from: flagPos + 1, end: end)
                 let objNum = firstObj + i
                 if objNum > maxObjNum { maxObjNum = objNum }
-                if flag == 0x6E { // 'n'
+                if flag == 0x6E && offset > 0 { // 'n' (treat offset <= 0 as unallocated/free)
                     entries.append(XRefEntry(objNum: objNum, gen: gen, offset: offset))
                 }
             }

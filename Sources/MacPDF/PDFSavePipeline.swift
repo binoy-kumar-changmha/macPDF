@@ -407,6 +407,9 @@ enum PDFSavePipeline {
                   let (count, afterCount) = readInt(bytes, from: afterFirst, end: end) else {
                 break
             }
+            guard firstObj >= 0, count >= 0, firstObj <= Int.max - count else {
+                return nil
+            }
             pos = skipWhitespaceAndComments(bytes, from: afterCount, end: end)
             for i in 0..<count {
                 guard let (offset, afterOff) = readInt(bytes, from: pos, end: end),
@@ -419,7 +422,7 @@ enum PDFSavePipeline {
                 pos = skipWhitespaceAndComments(bytes, from: flagPos + 1, end: end)
                 let objNum = firstObj + i
                 if objNum > maxObjNum { maxObjNum = objNum }
-                if flag == 0x6E { // 'n'
+                if flag == 0x6E && offset > 0 { // 'n' (treat offset <= 0 as unallocated/free)
                     entries.append(XRefEntry(objNum: objNum, gen: gen, offset: offset))
                 }
             }

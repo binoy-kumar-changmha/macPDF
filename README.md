@@ -1,6 +1,20 @@
 # MacPDF
 
-A fast, lightweight, native macOS PDF reader and annotator for Apple Silicon — clean, simple, watermark-free, and built for 100% cross-viewer compatibility across Preview, iPhone, Android, Chrome, and WhatsApp.
+A fast, lightweight, native macOS & Android PDF reader and annotator — clean, simple, watermark-free, and built for 100% cross-viewer compatibility across Preview, iPhone, Android, Chrome, and WhatsApp.
+
+## Direct Download
+
+- **macOS (Apple Silicon — `MacPDF.dmg`)**: [Download `MacPDF.dmg`](https://github.com/binoy-kumar-changmha/macPDF/raw/main/releases/MacPDF.dmg) — open and drag **MacPDF.app** to **Applications**.
+- **Android (`MacPDF-Android.apk`)**: [Download `MacPDF-Android.apk`](https://github.com/binoy-kumar-changmha/macPDF/raw/main/releases/MacPDF-Android.apk) — install directly on your phone (compatible with MacPDF's dual-layer editable annotations!).
+
+## What's New in v2.3
+
+- **Single-Key Shortcuts & Hover Shortcut Notes (macOS)**: Press **`H`** (Highlight), **`P`** (Pen), **`S`** (Shape), **`T`** (Text), **`R`** or **`E`** (Remover / Eraser), **`U`** (Underline), **`K`** (Strikethrough), **`M`** (Marker), **`A`** (Select Area), **`[`** / **`]`** (Size Slider down/up), **`B`** (Sidebar), and **`G`** (Page Grid) — pressing the active tool key again returns to Mouse mode. Hovering any toolbar control shows a sleek instant Golden Gate shortcut note badge!
+- **Direct GitHub Downloads (macOS + Android)**: Prebuilt `releases/MacPDF.dmg` and `releases/MacPDF-Android.apk` ready for one-click download and install.
+- **Refined Bottom-Pointy Papaya Icon**: Removed the inner seed cavity and placed the clean, slightly-pointy tip at the bottom of the 2D bitten papaya icon across both macOS and Android.
+- **Outer-Ring-Only Color Palette Swatches**: Removed the inner center dot across all 12 swatches and custom color wheel (both macOS and Android), keeping only the crisp self-harmonized outer ring with a clean gap.
+- **Smooth Foldable Toolbar (macOS)**: Hide/show the navbar with a smooth animated transition (`⌥⌘T` or the toolbar chevron pill).
+- **Android Companion App (`/android`)**: Full Kotlin + Jetpack Compose Material 3 PDF reader & annotator with lossless dual-layer `/MacPDFOv` + `/MacPDFState` round-trip compatibility with MacPDF for macOS.
 
 ## What's New in v2.2
 
@@ -37,12 +51,14 @@ A fast, lightweight, native macOS PDF reader and annotator for Apple Silicon —
 
 | Action | Shortcut |
 | --- | --- |
-| Highlight / Underline / Strikethrough | `⌘1` / `⌘2` / `⌘3` |
-| Pen / Marker | `⌘4` / `⌘5` |
-| Inline Text Note | `⌘6` |
-| Shape (Box / Circle / Curved Arrow) | `⌘7` |
-| Eraser (Whole / Partial) | `⌘8` |
-| Select Area & Move | `⌘9` |
+| Highlight / Underline / Strikethrough | `H` / `U` / `K` (or `⌘1` / `⌘2` / `⌘3`) |
+| Pen / Marker | `P` / `M` (or `⌘4` / `⌘5`) |
+| Inline Text Note | `T` (or `⌘6`) |
+| Shape (Box / Circle / Curved Arrow) | `S` (or `⌘7`) |
+| Eraser / Remover (Whole / Partial) | `R` or `E` (or `⌘8`) |
+| Select Area & Move | `A` (or `⌘9`) |
+| Size Slider Down / Up | `[` / `]` (`Shift` = larger step) |
+| Toggle Toolbar (Foldable Navbar) | `⌥⌘T` |
 | Return to Mouse Mode | `Esc` (or press active tool shortcut again) |
 | Nudge Selection | `Arrow Keys` (`Shift` + Arrow = 10 pt) |
 | Delete Selected Items | `Delete` / `Backspace` |
@@ -50,14 +66,15 @@ A fast, lightweight, native macOS PDF reader and annotator for Apple Silicon —
 | Save / Save As / Print | `⌘S` / `⇧⌘S` / `⌘P` |
 | Undo / Redo | `⌘Z` / `⇧⌘Z` |
 | Zoom In / Out / Fit | `⌘=` / `⌘-` / `⌘0` (or pinch / `⌘`+Scroll) |
-| Toggle Sidebar | `⌥⌘S` |
-| Page Grid & Extract | `⌥⌘G` |
+| Toggle Sidebar | `B` (or `⌥⌘S`) |
+| Page Grid & Extract | `G` (or `⌥⌘G`) |
 | Extract Selected Pages… | `⇧⌘E` |
 | Export Flattened PDF (For Sharing)… | `⌥⇧⌘E` |
 
 ## Download & Install
 
-- Download **`MacPDF.dmg`** from [Releases](https://github.com/binoy-kumar-changmha/macPDF/releases), open it, and drag **MacPDF.app** to **Applications**.
+- **Direct macOS download**: [`releases/MacPDF.dmg`](https://github.com/binoy-kumar-changmha/macPDF/raw/main/releases/MacPDF.dmg) — open it and drag **MacPDF.app** to **Applications**.
+- **Direct Android download**: [`releases/MacPDF-Android.apk`](https://github.com/binoy-kumar-changmha/macPDF/raw/main/releases/MacPDF-Android.apk) — install directly on your Android phone.
 - Or build from source on Apple Silicon:
 
 ```bash

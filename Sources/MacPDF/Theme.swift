@@ -13,7 +13,6 @@ enum GoldenGateTheme {
     static let swatchUnselectedDiameter: CGFloat = 15.0
     static let swatchSelectedOuterStroke: CGFloat = 1.75
     static let swatchSelectedGap: CGFloat = 2.0
-    static let swatchCenterDotDiameter: CGFloat = 4.5
 
     // MARK: - Dynamic Appearance Helpers
 
@@ -184,16 +183,6 @@ enum GoldenGateTheme {
         }
 
         return srgb.withAlphaComponent(0.95)
-    }
-
-    /// High-contrast centered dot color inside the selected swatch.
-    /// Deep warm charcoal on bright swatches (Yellow, White); crisp white on dark/medium swatches.
-    static func swatchCenterDotColor(for color: NSColor) -> NSColor {
-        let lum = relativeLuminance(of: color)
-        if lum > 0.62 {
-            return NSColor(srgbRed: 0.14, green: 0.12, blue: 0.11, alpha: 0.86)
-        }
-        return NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 0.96)
     }
 
     /// Subtle hairline border for light swatches (on light glass) or very dark swatches (on dark glass).

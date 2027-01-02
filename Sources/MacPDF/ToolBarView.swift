@@ -3,6 +3,9 @@ import AppKit
 // MARK: - Frosted Capsule Container
 
 private final class ToolbarCapsuleView: NSView {
+    var onHoverChanged: ((Bool) -> Void)?
+    private var tracking: NSTrackingArea?
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         wantsLayer = true
@@ -21,6 +24,33 @@ private final class ToolbarCapsuleView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking {
+            removeTrackingArea(tracking)
+        }
+        guard onHoverChanged != nil else {
+            tracking = nil
+            return
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChanged?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged?(false)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -95,6 +125,7 @@ private final class ToolbarPillButton: NSButton {
             }
         }
     }
+    var onHoverChanged: ((Bool) -> Void)?
 
     private var isHovering = false
     private var isPressing = false
@@ -202,15 +233,18 @@ private final class ToolbarPillButton: NSButton {
     override func mouseEntered(with event: NSEvent) {
         isHovering = true
         needsDisplay = true
+        onHoverChanged?(true)
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovering = false
         needsDisplay = true
+        onHoverChanged?(false)
     }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled else { return }
+        onHoverChanged?(false)
         isPressing = true
         needsDisplay = true
         super.mouseDown(with: event)
@@ -415,18 +449,6 @@ private final class ColorSwatchButton: NSButton {
 
                 // 3. Subtle top sheen on filled circle for tactile depth.
                 drawInnerSheen(in: innerRect, opacity: isDark ? 0.14 : 0.22)
-
-                // 4. Crisp luminance-adaptive centered dot for instant glanceability.
-                let dotRadius = GoldenGateTheme.swatchCenterDotDiameter * 0.5
-                let dotRect = NSRect(
-                    x: center.x - dotRadius,
-                    y: center.y - dotRadius,
-                    width: dotRadius * 2,
-                    height: dotRadius * 2
-                )
-                let dotPath = NSBezierPath(ovalIn: dotRect)
-                GoldenGateTheme.swatchCenterDotColor(for: srgb).setFill()
-                dotPath.fill()
             } else {
                 // Unselected swatch circle with subtle hover lift.
                 let baseDiameter = GoldenGateTheme.swatchUnselectedDiameter + (isHovering && isEnabled ? 1.5 : 0.0)
@@ -566,7 +588,7 @@ private final class RainbowColorButton: NSButton {
 
             if let custom = activeCustomColor, isEnabled {
                 let srgb = custom.usingColorSpace(.sRGB) ?? custom
-                // Outer crisp rainbow halo ring + clean 2pt gap + active custom color fill + dot.
+                // Outer crisp rainbow halo ring + clean 2pt gap + active custom color fill (no center dot).
                 let ringWidth: CGFloat = 2.0
                 let outerRadius = maxRadius - 0.35
                 let outerRect = NSRect(
@@ -606,16 +628,6 @@ private final class RainbowColorButton: NSButton {
                     innerPath.lineWidth = 0.75
                     innerPath.stroke()
                 }
-
-                let dotRadius = GoldenGateTheme.swatchCenterDotDiameter * 0.5
-                let dotRect = NSRect(
-                    x: center.x - dotRadius,
-                    y: center.y - dotRadius,
-                    width: dotRadius * 2,
-                    height: dotRadius * 2
-                )
-                GoldenGateTheme.swatchCenterDotColor(for: srgb).setFill()
-                NSBezierPath(ovalIn: dotRect).fill()
             } else {
                 let diameter = GoldenGateTheme.swatchUnselectedDiameter + ((isHovering || isPanelVisible) && isEnabled ? 1.5 : 0.0)
                 let radius = min(maxRadius - 1.2, diameter * 0.5)
@@ -630,17 +642,6 @@ private final class RainbowColorButton: NSButton {
                 wheelPath.addClip()
                 Self.wheelImage.draw(in: wheelRect, from: .zero, operation: .sourceOver, fraction: alpha)
                 NSGraphicsContext.restoreGraphicsState()
-
-                // Soft central white highlight dot to read immediately as a color picker wheel.
-                let coreRadius: CGFloat = 2.6
-                let coreRect = NSRect(
-                    x: center.x - coreRadius,
-                    y: center.y - coreRadius,
-                    width: coreRadius * 2,
-                    height: coreRadius * 2
-                )
-                NSColor.white.withAlphaComponent(0.88 * alpha).setFill()
-                NSBezierPath(ovalIn: coreRect).fill()
 
                 GoldenGateTheme.capsuleBorder.withAlphaComponent(isDark ? 0.35 : 0.22).setStroke()
                 wheelPath.lineWidth = 0.75
@@ -792,6 +793,15 @@ final class ToolBarView: NSVisualEffectView {
     var onZoomIn: (() -> Void)?
     var onZoomOut: (() -> Void)?
     var onFit: (() -> Void)?
+    var onToggleToolbar: (() -> Void)?
+    var onShortcutHover: ((_ title: String, _ keys: [String], _ anchorView: NSView, _ hovering: Bool) -> Void)?
+
+    var swatchButtonsForTest: [NSView] { swatchButtons }
+    var rainbowButtonForTest: NSView { rainbowButton }
+    var collapseToolbarButtonForTest: NSButton { collapseToolbarButton }
+    var sizeCapsuleForTest: NSView { sizeCapsule }
+    var isColorSwatchSelectedForTest: Int? { swatchButtons.firstIndex(where: { $0.isSelectedSwatch }) }
+    var swatchFrameCountForTest: Int { swatchButtons.count }
 
     private let toolState = ToolState.shared
     private var observerId: UUID?
@@ -857,7 +867,7 @@ final class ToolBarView: NSVisualEffectView {
         symbol: "minus.magnifyingglass",
         accessibilityDescription: "Zoom Out",
         fallbackTitle: "−",
-        width: 23,
+        width: 22,
         height: 24,
         pointSize: 11.5
     )
@@ -865,15 +875,24 @@ final class ToolBarView: NSVisualEffectView {
         symbol: "plus.magnifyingglass",
         accessibilityDescription: "Zoom In",
         fallbackTitle: "+",
-        width: 23,
+        width: 22,
         height: 24,
         pointSize: 11.5
     )
     private let fitButton = ToolbarPillButton(
         label: "Fit",
-        minWidth: 30,
+        minWidth: 28,
         height: 24,
         font: NSFont.systemFont(ofSize: 11.0, weight: .medium)
+    )
+    private let collapseDivider = CapsuleDividerView(height: 14)
+    private let collapseToolbarButton = ToolbarPillButton(
+        symbol: "chevron.up",
+        accessibilityDescription: "Hide Toolbar",
+        fallbackTitle: "▲",
+        width: 20,
+        height: 24,
+        pointSize: 10.5
     )
 
     override init(frame frameRect: NSRect) {
@@ -908,6 +927,13 @@ final class ToolBarView: NSVisualEffectView {
             detachColorPanelIfOwned()
         }
         super.viewWillMove(toWindow: newWindow)
+    }
+
+    func prepareForCollapse() {
+        if Self.activeColorPanelOwner === self && NSColorPanel.shared.isVisible {
+            NSColorPanel.shared.orderOut(nil)
+        }
+        detachColorPanelIfOwned()
     }
 
     private func detachColorPanelIfOwned() {
@@ -987,29 +1013,38 @@ final class ToolBarView: NSVisualEffectView {
         let rootStack = NSStackView()
         rootStack.orientation = .horizontal
         rootStack.alignment = .centerY
-        rootStack.spacing = 5
-        rootStack.edgeInsets = NSEdgeInsets(top: 6, left: 7, bottom: 6, right: 7)
+        rootStack.spacing = 4
+        rootStack.edgeInsets = NSEdgeInsets(top: 6, left: 5, bottom: 6, right: 5)
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rootStack)
 
         NSLayoutConstraint.activate([
             rootStack.leadingAnchor.constraint(equalTo: leadingAnchor),
             rootStack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            rootStack.topAnchor.constraint(equalTo: topAnchor),
             rootStack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            heightAnchor.constraint(equalToConstant: GoldenGateTheme.toolbarHeight)
+            rootStack.heightAnchor.constraint(equalToConstant: GoldenGateTheme.toolbarHeight)
         ])
 
         // 1. Navigation Capsule
-        sidebarButton.toolTip = "Toggle Sidebar (⌥⌘S)"
+        sidebarButton.toolTip = nil
+        sidebarButton.setAccessibilityHelp("Toggle Sidebar (B or ⌥⌘S)")
+        sidebarButton.onHoverChanged = { [weak self, weak sidebarButton] hovering in
+            guard let self, let btn = sidebarButton else { return }
+            self.onShortcutHover?("Sidebar", ["B", "⌥⌘S"], btn, hovering)
+        }
         sidebarButton.target = self
         sidebarButton.action = #selector(sidebarTapped)
 
-        pageOverviewButton.toolTip = "Page Grid & Extract Pages (⌥⌘G)"
+        pageOverviewButton.toolTip = nil
+        pageOverviewButton.setAccessibilityHelp("Page Grid & Extract Pages (G or ⌥⌘G)")
+        pageOverviewButton.onHoverChanged = { [weak self, weak pageOverviewButton] hovering in
+            guard let self, let btn = pageOverviewButton else { return }
+            self.onShortcutHover?("Page Grid", ["G", "⌥⌘G"], btn, hovering)
+        }
         pageOverviewButton.target = self
         pageOverviewButton.action = #selector(pageOverviewTapped)
 
-        embedInCapsule(navCapsule, views: [sidebarButton, pageOverviewButton], spacing: 2, insetX: 5)
+        embedInCapsule(navCapsule, views: [sidebarButton, pageOverviewButton], spacing: 2, insetX: 4)
         rootStack.addArrangedSubview(navCapsule)
 
         // 2. Tools Capsule
@@ -1023,12 +1058,19 @@ final class ToolBarView: NSVisualEffectView {
                 pointSize: 12.0
             )
             btn.tag = idx
-            btn.toolTip = "\(tool.title) (⌘\(tool.rawValue)) — Click again or press Esc for Mouse mode"
+            btn.toolTip = nil
+            let hintKeys = tool.hoverShortcutKeys
+            let hintTitle = tool.title
+            btn.setAccessibilityHelp("\(hintTitle) (\(hintKeys.joined(separator: " / "))) — Click again or press Esc for Mouse mode")
+            btn.onHoverChanged = { [weak self, weak btn] hovering in
+                guard let self, let btn else { return }
+                self.onShortcutHover?(hintTitle, hintKeys, btn, hovering)
+            }
             btn.target = self
             btn.action = #selector(toolButtonTapped(_:))
             toolButtons.append(btn)
         }
-        embedInCapsule(toolsCapsule, views: toolButtons, spacing: 1, insetX: 5)
+        embedInCapsule(toolsCapsule, views: toolButtons, spacing: 1, insetX: 4)
         rootStack.addArrangedSubview(toolsCapsule)
 
         // 3. Shape Context Capsule (only visible when Shape tool is active)
@@ -1042,19 +1084,30 @@ final class ToolBarView: NSVisualEffectView {
                 pointSize: 12.0
             )
             btn.tag = idx
-            btn.toolTip = kind.title
+            btn.toolTip = nil
+            let kTitle = kind.title
+            btn.setAccessibilityHelp(kTitle)
+            btn.onHoverChanged = { [weak self, weak btn] hovering in
+                guard let self, let btn else { return }
+                self.onShortcutHover?(kTitle, [], btn, hovering)
+            }
             btn.target = self
             btn.action = #selector(shapeKindButtonTapped(_:))
             shapeKindButtons.append(btn)
         }
-        shapeFillButton.toolTip = "Highlight Fill — tints background without covering text"
+        shapeFillButton.toolTip = nil
+        shapeFillButton.setAccessibilityHelp("Highlight Fill — tints background without covering text")
+        shapeFillButton.onHoverChanged = { [weak self, weak shapeFillButton] hovering in
+            guard let self, let btn = shapeFillButton else { return }
+            self.onShortcutHover?("Highlight Fill", [], btn, hovering)
+        }
         shapeFillButton.target = self
         shapeFillButton.action = #selector(shapeFillToggled)
 
         var shapeViews: [NSView] = shapeKindButtons
         shapeViews.append(shapeFillDivider)
         shapeViews.append(shapeFillButton)
-        embedInCapsule(shapeCapsule, views: shapeViews, spacing: 1.5, insetX: 5)
+        embedInCapsule(shapeCapsule, views: shapeViews, spacing: 1.5, insetX: 4)
         shapeCapsule.isHidden = true
         rootStack.addArrangedSubview(shapeCapsule)
 
@@ -1072,7 +1125,7 @@ final class ToolBarView: NSVisualEffectView {
         rainbowButton.target = self
         rainbowButton.action = #selector(rainbowColorTapped(_:))
         colorViews.append(rainbowButton)
-        embedInCapsule(colorCapsule, views: colorViews, spacing: 1.0, insetX: 6)
+        embedInCapsule(colorCapsule, views: colorViews, spacing: 1.0, insetX: 5)
         rootStack.addArrangedSubview(colorCapsule)
 
         // 4b. Eraser Mode Capsule (replaces Color capsule when Eraser is active)
@@ -1102,25 +1155,31 @@ final class ToolBarView: NSVisualEffectView {
             sizeIconView.heightAnchor.constraint(equalToConstant: 13)
         ])
         sizeIconView.imageScaling = .scaleProportionallyUpOrDown
-        sizeIconView.toolTip = "Stroke / Text Size"
+        sizeIconView.toolTip = nil
+        sizeIconView.setAccessibilityHelp("Stroke / Text Size ([ / ])")
 
         sizeSlider.cell = GoldenGateSliderCell()
         sizeSlider.translatesAutoresizingMaskIntoConstraints = false
-        let sliderWidth = sizeSlider.widthAnchor.constraint(equalToConstant: 56)
+        let sliderWidth = sizeSlider.widthAnchor.constraint(equalToConstant: 44)
         sliderWidth.priority = NSLayoutConstraint.Priority(400)
         sliderWidth.isActive = true
-        sizeSlider.widthAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+        sizeSlider.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         sizeSlider.isContinuous = true
         sizeSlider.target = self
         sizeSlider.action = #selector(sizeSliderChanged(_:))
-        sizeSlider.toolTip = "Adjust Tool Size"
+        sizeSlider.toolTip = nil
+        sizeSlider.setAccessibilityHelp("Adjust Tool Size ([ smaller, ] larger)")
 
         sizeValueLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
         sizeValueLabel.alignment = .right
         sizeValueLabel.translatesAutoresizingMaskIntoConstraints = false
         sizeValueLabel.widthAnchor.constraint(equalToConstant: 29).isActive = true
 
-        embedInCapsule(sizeCapsule, views: [sizeIconView, sizeSlider, sizeValueLabel], spacing: 4, insetX: 7)
+        sizeCapsule.onHoverChanged = { [weak self, weak sizeCapsule] hovering in
+            guard let self, let cap = sizeCapsule else { return }
+            self.onShortcutHover?("Size Slider", ["[", "]"], cap, hovering)
+        }
+        embedInCapsule(sizeCapsule, views: [sizeIconView, sizeSlider, sizeValueLabel], spacing: 3.5, insetX: 5)
         rootStack.addArrangedSubview(sizeCapsule)
 
         // 6. Flexible Spacer
@@ -1154,23 +1213,47 @@ final class ToolBarView: NSVisualEffectView {
         pageLabel.setContentHuggingPriority(.required, for: .horizontal)
         pageLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        zoomOutButton.toolTip = "Zoom Out (⌘-)"
+        zoomOutButton.toolTip = nil
+        zoomOutButton.setAccessibilityHelp("Zoom Out (⌘-)")
+        zoomOutButton.onHoverChanged = { [weak self, weak zoomOutButton] hovering in
+            guard let self, let btn = zoomOutButton else { return }
+            self.onShortcutHover?("Zoom Out", ["⌘-"], btn, hovering)
+        }
         zoomOutButton.target = self
         zoomOutButton.action = #selector(zoomOutTapped)
 
-        zoomInButton.toolTip = "Zoom In (⌘=)"
+        zoomInButton.toolTip = nil
+        zoomInButton.setAccessibilityHelp("Zoom In (⌘=)")
+        zoomInButton.onHoverChanged = { [weak self, weak zoomInButton] hovering in
+            guard let self, let btn = zoomInButton else { return }
+            self.onShortcutHover?("Zoom In", ["⌘="], btn, hovering)
+        }
         zoomInButton.target = self
         zoomInButton.action = #selector(zoomInTapped)
 
-        fitButton.toolTip = "Zoom to Fit (⌘0)"
+        fitButton.toolTip = nil
+        fitButton.setAccessibilityHelp("Zoom to Fit (⌘0)")
+        fitButton.onHoverChanged = { [weak self, weak fitButton] hovering in
+            guard let self, let btn = fitButton else { return }
+            self.onShortcutHover?("Zoom Fit", ["⌘0"], btn, hovering)
+        }
         fitButton.target = self
         fitButton.action = #selector(fitTapped)
 
+        collapseToolbarButton.toolTip = nil
+        collapseToolbarButton.setAccessibilityHelp("Hide Toolbar (⌥⌘T)")
+        collapseToolbarButton.onHoverChanged = { [weak self, weak collapseToolbarButton] hovering in
+            guard let self, let btn = collapseToolbarButton else { return }
+            self.onShortcutHover?("Hide Toolbar", ["⌥⌘T"], btn, hovering)
+        }
+        collapseToolbarButton.target = self
+        collapseToolbarButton.action = #selector(collapseToolbarTapped)
+
         embedInCapsule(
             statusZoomCapsule,
-            views: [statusStack, statusDivider, pageLabel, zoomDivider, zoomOutButton, zoomInButton, fitButton],
-            spacing: 3,
-            insetX: 6
+            views: [statusStack, statusDivider, pageLabel, zoomDivider, zoomOutButton, zoomInButton, fitButton, collapseDivider, collapseToolbarButton],
+            spacing: 2.5,
+            insetX: 5
         )
         rootStack.addArrangedSubview(statusZoomCapsule)
 
@@ -1356,6 +1439,7 @@ final class ToolBarView: NSVisualEffectView {
     @objc private func zoomOutTapped() { onZoomOut?() }
     @objc private func zoomInTapped() { onZoomIn?() }
     @objc private func fitTapped() { onFit?() }
+    @objc private func collapseToolbarTapped() { onToggleToolbar?() }
 
     @objc private func toolButtonTapped(_ sender: ToolbarPillButton) {
         let tools = Tool.toolbarTools

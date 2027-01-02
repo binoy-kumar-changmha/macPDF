@@ -107,6 +107,42 @@ enum Tool: Int, CaseIterable {
         }
     }
 
+    var singleKeyShortcuts: [String] {
+        switch self {
+        case .select: return []
+        case .highlight: return ["h"]
+        case .underline: return ["u"]
+        case .strike: return ["k"]
+        case .pen: return ["p"]
+        case .marker: return ["m"]
+        case .text: return ["t"]
+        case .shape: return ["s"]
+        case .eraser: return ["r", "e"]
+        case .lasso: return ["a"]
+        }
+    }
+
+    var hoverShortcutKeys: [String] {
+        switch self {
+        case .select: return []
+        case .highlight: return ["H", "⌘1"]
+        case .underline: return ["U", "⌘2"]
+        case .strike: return ["K", "⌘3"]
+        case .pen: return ["P", "⌘4"]
+        case .marker: return ["M", "⌘5"]
+        case .text: return ["T", "⌘6"]
+        case .shape: return ["S", "⌘7"]
+        case .eraser: return ["R", "E", "⌘8"]
+        case .lasso: return ["A", "⌘9"]
+        }
+    }
+
+    static func tool(forSingleKey key: String) -> Tool? {
+        let lower = key.lowercased()
+        guard !lower.isEmpty else { return nil }
+        return toolbarTools.first { $0.singleKeyShortcuts.contains(lower) }
+    }
+
     var storageKey: String {
         switch self {
         case .select: return "select"
@@ -358,6 +394,13 @@ final class ToolState {
         sizes[t] = clamped
         defaults.set(Double(clamped), forKey: "size.\(t.storageKey)")
         notify()
+    }
+
+    func stepSize(delta: CGFloat, for tool: Tool) {
+        guard let range = tool.sizeRange else { return }
+        let minVal: CGFloat = (tool == .shape && shapeKind == .arrow) ? 1.5 : range.lowerBound
+        let next = min(max(size(for: tool) + delta, minVal), range.upperBound)
+        setSize(next, for: tool)
     }
 
     @discardableResult

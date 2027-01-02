@@ -1859,8 +1859,7 @@ final class AnnotatingPDFView: PDFView {
                 eraserCursorViewPoint = nil
                 overlay.needsDisplay = true
             }
-            window?.invalidateCursorRects(for: overlay)
-            window?.invalidateCursorRects(for: self)
+            refreshCursorImmediately()
         } else {
             if var session = inlineEdit, state.tool == .text {
                 session.fontSize = state.size(for: .text)
@@ -2137,6 +2136,21 @@ final class AnnotatingPDFView: PDFView {
             eraserCursorViewPoint = nil
         }
         overlay.needsDisplay = true
+    }
+
+    func refreshCursorImmediately() {
+        if state.tool != .eraser && eraserCursorViewPoint != nil {
+            eraserCursorViewPoint = nil
+            overlay.needsDisplay = true
+        }
+        window?.invalidateCursorRects(for: overlay)
+        window?.invalidateCursorRects(for: self)
+        guard let win = window, win.isKeyWindow else { return }
+        let mouseInWin = win.mouseLocationOutsideOfEventStream
+        let viewRectInWin = convert(bounds, to: nil)
+        if viewRectInWin.contains(mouseInWin) {
+            currentCursor().set()
+        }
     }
 
     private func currentCursor() -> NSCursor {

@@ -136,6 +136,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let sidebar = NSMenuItem(title: "Toggle Sidebar", action: #selector(DocumentWindowController.toggleSidebarAction(_:)), keyEquivalent: "s")
         sidebar.keyEquivalentModifierMask = [.command, .option]
         viewMenu.addItem(sidebar)
+        let toggleToolbar = NSMenuItem(title: "Hide Toolbar", action: #selector(DocumentWindowController.toggleToolbarAction(_:)), keyEquivalent: "t")
+        toggleToolbar.keyEquivalentModifierMask = [.command, .option]
+        viewMenu.addItem(toggleToolbar)
         let pageGrid = NSMenuItem(title: "Page Grid & Extract", action: #selector(DocumentWindowController.togglePageOverviewAction(_:)), keyEquivalent: "g")
         pageGrid.keyEquivalentModifierMask = [.command, .option]
         viewMenu.addItem(pageGrid)

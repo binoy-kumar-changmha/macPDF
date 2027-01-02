@@ -1,6 +1,278 @@
 import AppKit
 import PDFKit
+import QuartzCore
 import UniformTypeIdentifiers
+
+private final class ShortcutHintBadgeView: NSView {
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let keysStack = NSStackView()
+    private let contentStack = NSStackView()
+    private(set) var displaySummary: String = ""
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+
+        shadow = NSShadow()
+        shadow?.shadowColor = NSColor.black.withAlphaComponent(0.18)
+        shadow?.shadowOffset = NSSize(width: 0, height: -2)
+        shadow?.shadowBlurRadius = 8
+
+        titleLabel.font = NSFont.systemFont(ofSize: 11, weight: .medium)
+        titleLabel.textColor = GoldenGateTheme.labelPrimary
+
+        keysStack.orientation = .horizontal
+        keysStack.alignment = .centerY
+        keysStack.spacing = 3
+
+        contentStack.orientation = .horizontal
+        contentStack.alignment = .centerY
+        contentStack.spacing = 6
+        contentStack.edgeInsets = NSEdgeInsets(top: 4, left: 9, bottom: 4, right: 8)
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(titleLabel)
+        contentStack.addArrangedSubview(keysStack)
+        addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentStack.topAnchor.constraint(equalTo: topAnchor),
+            contentStack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        titleLabel.textColor = GoldenGateTheme.labelPrimary
+        needsDisplay = true
+    }
+
+    func configure(title: String, keys: [String]) {
+        titleLabel.stringValue = title
+        for v in keysStack.arrangedSubviews {
+            keysStack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        keysStack.isHidden = keys.isEmpty
+        for key in keys {
+            keysStack.addArrangedSubview(KeycapChipView(keyText: key))
+        }
+        displaySummary = keys.isEmpty ? title : "\(title) [\(keys.joined(separator: ", "))]"
+        layoutSubtreeIfNeeded()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2 else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = GoldenGateTheme.isDark(effectiveAppearance)
+            let radius = bounds.height * 0.5
+            let path = NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
+                xRadius: radius - 0.5,
+                yRadius: radius - 0.5
+            )
+            GoldenGateTheme.capsuleFill.withAlphaComponent(isDark ? 0.94 : 0.96).setFill()
+            path.fill()
+            GoldenGateTheme.capsuleBorder.setStroke()
+            path.lineWidth = 1.0
+            path.stroke()
+        }
+    }
+}
+
+private final class KeycapChipView: NSView {
+    private let keyLabel = NSTextField(labelWithString: "")
+
+    init(keyText: String) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        translatesAutoresizingMaskIntoConstraints = false
+
+        keyLabel.stringValue = keyText
+        keyLabel.font = NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold)
+        keyLabel.textColor = GoldenGateTheme.accent
+        keyLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(keyLabel)
+
+        NSLayoutConstraint.activate([
+            keyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4.5),
+            keyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4.5),
+            keyLabel.topAnchor.constraint(equalTo: topAnchor, constant: 1.5),
+            keyLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1.5),
+            widthAnchor.constraint(greaterThanOrEqualToConstant: 16)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        keyLabel.textColor = GoldenGateTheme.accent
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+            GoldenGateTheme.accentSoftFill.setFill()
+            path.fill()
+            GoldenGateTheme.accentSoftBorder.setStroke()
+            path.lineWidth = 0.75
+            path.stroke()
+        }
+    }
+}
+
+private final class RestoreToolbarPillView: NSButton {
+    var onHoverChanged: ((Bool) -> Void)?
+    private var isHovering = false
+    private var tracking: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        title = ""
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        alphaValue = 0.42
+        setAccessibilityLabel("Show Toolbar")
+        setAccessibilityHelp("Show Toolbar (⌥⌘T)")
+        toolTip = nil
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 32),
+            heightAnchor.constraint(equalToConstant: 20)
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func resetHoverState() {
+        isHovering = false
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking {
+            removeTrackingArea(tracking)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovering = true
+        needsDisplay = true
+        onHoverChanged?(true)
+        if !isHidden {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.14
+                self.animator().alphaValue = 1.0
+            }
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovering = false
+        needsDisplay = true
+        onHoverChanged?(false)
+        if !isHidden {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                self.animator().alphaValue = 0.42
+            }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard bounds.width > 2, bounds.height > 2 else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = GoldenGateTheme.isDark(effectiveAppearance)
+            let radius = bounds.height * 0.5
+            let outerRect = bounds.insetBy(dx: 0.5, dy: 0.5)
+            let path = NSBezierPath(roundedRect: outerRect, xRadius: radius - 0.5, yRadius: radius - 0.5)
+
+            GoldenGateTheme.capsuleFill.setFill()
+            path.fill()
+
+            GoldenGateTheme.capsuleHighlight.withAlphaComponent(isDark ? 0.10 : 0.70).setStroke()
+            let innerPath = NSBezierPath(
+                roundedRect: bounds.insetBy(dx: 1.25, dy: 1.25),
+                xRadius: max(0, radius - 1.25),
+                yRadius: max(0, radius - 1.25)
+            )
+            innerPath.lineWidth = 0.75
+            innerPath.stroke()
+
+            GoldenGateTheme.capsuleBorder.setStroke()
+            path.lineWidth = 1.0
+            path.stroke()
+
+            let tint = isHovering ? GoldenGateTheme.labelPrimary : GoldenGateTheme.labelSecondary
+            let config = NSImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)
+                .applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
+            if let img = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Show Toolbar")?
+                .withSymbolConfiguration(config) {
+                let imgSize = img.size
+                let drawRect = NSRect(
+                    x: round((bounds.width - imgSize.width) * 0.5),
+                    y: round((bounds.height - imgSize.height) * 0.5),
+                    width: imgSize.width,
+                    height: imgSize.height
+                )
+                img.draw(
+                    in: drawRect,
+                    from: .zero,
+                    operation: .sourceOver,
+                    fraction: 1.0,
+                    respectFlipped: true,
+                    hints: nil
+                )
+            } else {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 10, weight: .semibold),
+                    .foregroundColor: tint
+                ]
+                let text = "▼" as NSString
+                let sz = text.size(withAttributes: attrs)
+                text.draw(
+                    at: NSPoint(x: (bounds.width - sz.width) * 0.5, y: (bounds.height - sz.height) * 0.5),
+                    withAttributes: attrs
+                )
+            }
+        }
+    }
+}
 
 final class GoldenGateSplitView: NSSplitView {
     override var dividerThickness: CGFloat { 1.0 }
@@ -8,7 +280,16 @@ final class GoldenGateSplitView: NSSplitView {
 }
 
 final class DocumentWindowController: NSWindowController, NSMenuItemValidation, NSWindowDelegate {
+    private let toolbarContainer = NSView()
     private let toolbarView = ToolBarView()
+    private let restoreToolbarPill = RestoreToolbarPillView()
+    private let shortcutHintBadge = ShortcutHintBadgeView()
+    private var shortcutHintWorkItem: DispatchWorkItem?
+    private var shortcutHintLeadingConstraint: NSLayoutConstraint?
+    private var shortcutHintTopConstraint: NSLayoutConstraint?
+    private var toolbarContainerHeightConstraint: NSLayoutConstraint!
+    private(set) var isToolbarCollapsed = false
+
     private let splitView = GoldenGateSplitView()
     private let thumbnailView = PDFThumbnailView()
     private let pdfView = AnnotatingPDFView()
@@ -20,12 +301,22 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
     private var pageObserver: NSObjectProtocol?
     private var resignKeyObserver: NSObjectProtocol?
     private var resignActiveObserver: NSObjectProtocol?
+    private var keyMonitor: Any?
     private var didConfigureTabbing = false
 
     var annotatingPDFView: AnnotatingPDFView { pdfView }
     var toolbar: ToolBarView { toolbarView }
     var overviewViewForTest: PageOverviewView { pageOverviewView }
     var sidebarWidth: CGFloat { thumbnailView.frame.width }
+    var restoreToolbarButtonForTest: NSButton { restoreToolbarPill }
+    var toolbarHeightForTest: CGFloat { toolbarContainer.frame.height }
+    var shortcutHintTextForTest: String? {
+        shortcutHintBadge.isHidden ? nil : shortcutHintBadge.displaySummary
+    }
+
+    func showShortcutHintForTest(title: String, keys: [String], anchor: NSView) {
+        presentShortcutHint(title: title, keys: keys, anchorView: anchor, animated: false)
+    }
 
     init() {
         let window = NSWindow(
@@ -66,6 +357,10 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
     }
 
     deinit {
+        shortcutHintWorkItem?.cancel()
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
         if let id = toolObserverId {
             ToolState.shared.removeObserver(id)
         }
@@ -83,31 +378,51 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
     private func setupUI() {
         guard let contentView = window?.contentView else { return }
 
+        toolbarContainer.translatesAutoresizingMaskIntoConstraints = false
+        toolbarContainer.wantsLayer = true
+        toolbarContainer.layer?.masksToBounds = true
         toolbarView.translatesAutoresizingMaskIntoConstraints = false
         splitView.translatesAutoresizingMaskIntoConstraints = false
         splitView.isVertical = true
         splitView.dividerStyle = .thin
         pageOverviewView.translatesAutoresizingMaskIntoConstraints = false
         pageOverviewView.isHidden = true
+        restoreToolbarPill.isHidden = true
+        restoreToolbarPill.target = self
+        restoreToolbarPill.action = #selector(toggleToolbarAction(_:))
 
-        contentView.addSubview(toolbarView)
+        toolbarContainer.addSubview(toolbarView)
+        contentView.addSubview(toolbarContainer)
         contentView.addSubview(splitView)
         contentView.addSubview(pageOverviewView)
+        contentView.addSubview(restoreToolbarPill)
+        contentView.addSubview(shortcutHintBadge)
+
+        toolbarContainerHeightConstraint = toolbarContainer.heightAnchor.constraint(equalToConstant: GoldenGateTheme.toolbarHeight)
 
         NSLayoutConstraint.activate([
-            toolbarView.topAnchor.constraint(equalTo: contentView.topAnchor),
-            toolbarView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-            toolbarView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            toolbarContainer.topAnchor.constraint(equalTo: contentView.topAnchor),
+            toolbarContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            toolbarContainer.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            toolbarContainerHeightConstraint,
 
-            splitView.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
+            toolbarView.topAnchor.constraint(equalTo: toolbarContainer.topAnchor),
+            toolbarView.leadingAnchor.constraint(equalTo: toolbarContainer.leadingAnchor),
+            toolbarView.trailingAnchor.constraint(equalTo: toolbarContainer.trailingAnchor),
+            toolbarView.bottomAnchor.constraint(equalTo: toolbarContainer.bottomAnchor),
+
+            splitView.topAnchor.constraint(equalTo: toolbarContainer.bottomAnchor),
             splitView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             splitView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             splitView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
 
-            pageOverviewView.topAnchor.constraint(equalTo: toolbarView.bottomAnchor),
+            pageOverviewView.topAnchor.constraint(equalTo: toolbarContainer.bottomAnchor),
             pageOverviewView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             pageOverviewView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-            pageOverviewView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor)
+            pageOverviewView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            restoreToolbarPill.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+            restoreToolbarPill.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6)
         ])
 
         thumbnailView.frame = NSRect(x: 0, y: 0, width: 168, height: 820)
@@ -139,6 +454,23 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         toolbarView.onZoomIn = { [weak self] in self?.zoomInAction(nil) }
         toolbarView.onZoomOut = { [weak self] in self?.zoomOutAction(nil) }
         toolbarView.onFit = { [weak self] in self?.zoomFitAction(nil) }
+        toolbarView.onToggleToolbar = { [weak self] in self?.toggleToolbarAction(nil) }
+        toolbarView.onShortcutHover = { [weak self] title, keys, anchor, hovering in
+            self?.handleShortcutHover(title: title, keys: keys, anchorView: anchor, hovering: hovering)
+        }
+        restoreToolbarPill.onHoverChanged = { [weak self, weak restoreToolbarPill] hovering in
+            guard let self, let pill = restoreToolbarPill else { return }
+            self.handleShortcutHover(title: "Show Toolbar", keys: ["⌥⌘T"], anchorView: pill, hovering: hovering)
+        }
+
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self,
+                  event.window === self.window,
+                  self.window?.isKeyWindow == true else {
+                return event
+            }
+            return self.handleSingleKeyShortcut(event) ? nil : event
+        }
 
         pageOverviewView.onClose = { [weak self] in
             self?.setPageOverviewVisible(false)
@@ -178,6 +510,7 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
                 object: win,
                 queue: .main
             ) { [weak self] _ in
+                self?.hideShortcutHint()
                 self?.pdfView.cancelActiveInteractionsOnly()
                 self?.pageOverviewView.cancelPendingInteractions()
             }
@@ -356,6 +689,179 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
         }
         thumbnailView.isHidden.toggle()
         splitView.adjustSubviews()
+    }
+
+    @objc func toggleToolbarAction(_ sender: Any?) {
+        setToolbarCollapsed(!isToolbarCollapsed, animated: true)
+    }
+
+    func setToolbarCollapsed(_ collapsed: Bool, animated: Bool = true) {
+        guard collapsed != isToolbarCollapsed else { return }
+        isToolbarCollapsed = collapsed
+
+        if collapsed {
+            hideShortcutHint()
+            toolbarView.prepareForCollapse()
+            restoreToolbarPill.isHidden = false
+            if animated {
+                restoreToolbarPill.alphaValue = 0
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = 0.22
+                    context.allowsImplicitAnimation = true
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    self.toolbarContainerHeightConstraint.animator().constant = 0
+                    self.toolbarView.animator().alphaValue = 0
+                    self.restoreToolbarPill.animator().alphaValue = 0.42
+                    self.window?.contentView?.layoutSubtreeIfNeeded()
+                }, completionHandler: { [weak self] in
+                    guard let self, self.isToolbarCollapsed else { return }
+                    self.toolbarContainer.isHidden = true
+                    self.toolbarView.isHidden = true
+                })
+            } else {
+                toolbarContainerHeightConstraint.constant = 0
+                toolbarView.alphaValue = 0
+                toolbarContainer.isHidden = true
+                toolbarView.isHidden = true
+                restoreToolbarPill.alphaValue = 0.42
+                window?.contentView?.layoutSubtreeIfNeeded()
+            }
+        } else {
+            toolbarContainer.isHidden = false
+            toolbarView.isHidden = false
+            if animated {
+                toolbarView.alphaValue = 0
+                NSAnimationContext.runAnimationGroup({ context in
+                    context.duration = 0.22
+                    context.allowsImplicitAnimation = true
+                    context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    self.toolbarContainerHeightConstraint.animator().constant = GoldenGateTheme.toolbarHeight
+                    self.toolbarView.animator().alphaValue = 1.0
+                    self.restoreToolbarPill.animator().alphaValue = 0
+                    self.window?.contentView?.layoutSubtreeIfNeeded()
+                }, completionHandler: { [weak self] in
+                    guard let self, !self.isToolbarCollapsed else { return }
+                    self.restoreToolbarPill.isHidden = true
+                    self.restoreToolbarPill.resetHoverState()
+                })
+            } else {
+                toolbarContainerHeightConstraint.constant = GoldenGateTheme.toolbarHeight
+                toolbarView.alphaValue = 1.0
+                restoreToolbarPill.alphaValue = 0
+                restoreToolbarPill.isHidden = true
+                restoreToolbarPill.resetHoverState()
+                window?.contentView?.layoutSubtreeIfNeeded()
+            }
+        }
+    }
+
+    // MARK: - Single-Key Shortcuts & Hover Hint Badge
+
+    @discardableResult
+    func handleSingleKeyShortcut(_ event: NSEvent) -> Bool {
+        guard window?.attachedSheet == nil else { return false }
+        if window?.firstResponder is NSText { return false }
+        if pdfView.activeInlineEditorForTest != nil { return false }
+        guard let doc = pdfView.document, !doc.isLocked, doc.pageCount > 0 else { return false }
+
+        let mods = event.modifierFlags.intersection([.command, .option, .control])
+        guard mods.isEmpty else { return false }
+
+        let key = (event.charactersIgnoringModifiers ?? "").lowercased()
+        guard !key.isEmpty else { return false }
+
+        if let targetTool = Tool.tool(forSingleKey: key) {
+            hideShortcutHint()
+            if isPageOverviewVisible {
+                setPageOverviewVisible(false)
+            }
+            ToolState.shared.tool = (ToolState.shared.tool == targetTool) ? .select : targetTool
+            pdfView.refreshCursorImmediately()
+            return true
+        }
+
+        if key == "[" || key == "]" {
+            if isPageOverviewVisible {
+                if key == "[" {
+                    pageOverviewView.zoomOutGrid()
+                } else {
+                    pageOverviewView.zoomInGrid()
+                }
+                return true
+            }
+            let tool = ToolState.shared.tool
+            if tool.sizeRange != nil {
+                let baseStep: CGFloat = (tool == .marker || tool == .eraser) ? 2.0 : 1.0
+                let step: CGFloat = event.modifierFlags.contains(.shift) ? baseStep * 4.0 : baseStep
+                ToolState.shared.stepSize(delta: key == "[" ? -step : step, for: tool)
+                return true
+            }
+            return false
+        }
+
+        if key == "b" {
+            toggleSidebarAction(nil)
+            return true
+        }
+
+        if key == "g" {
+            togglePageOverviewAction(nil)
+            return true
+        }
+
+        return false
+    }
+
+    private func handleShortcutHover(title: String, keys: [String], anchorView: NSView, hovering: Bool) {
+        shortcutHintWorkItem?.cancel()
+        shortcutHintWorkItem = nil
+        if !hovering {
+            hideShortcutHint()
+            return
+        }
+        let work = DispatchWorkItem { [weak self, weak anchorView] in
+            guard let self, let anchorView, anchorView.window === self.window else { return }
+            self.presentShortcutHint(title: title, keys: keys, anchorView: anchorView, animated: true)
+        }
+        shortcutHintWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func presentShortcutHint(title: String, keys: [String], anchorView: NSView, animated: Bool) {
+        guard let contentView = window?.contentView else { return }
+        shortcutHintBadge.configure(title: title, keys: keys)
+        let badgeSize = shortcutHintBadge.fittingSize
+        let anchorFrame = anchorView.convert(anchorView.bounds, to: contentView)
+
+        let margin: CGFloat = 8.0
+        var desiredX = anchorFrame.midX - badgeSize.width * 0.5
+        desiredX = max(margin, min(contentView.bounds.width - badgeSize.width - margin, desiredX))
+        let topOffsetFromTop = max(4.0, (contentView.bounds.height - anchorFrame.minY) + 6.0)
+
+        shortcutHintLeadingConstraint?.isActive = false
+        shortcutHintTopConstraint?.isActive = false
+        let leading = shortcutHintBadge.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: desiredX)
+        let top = shortcutHintBadge.topAnchor.constraint(equalTo: contentView.topAnchor, constant: topOffsetFromTop)
+        shortcutHintLeadingConstraint = leading
+        shortcutHintTopConstraint = top
+        NSLayoutConstraint.activate([leading, top])
+
+        shortcutHintBadge.isHidden = false
+        if animated {
+            shortcutHintBadge.alphaValue = 0
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.12
+                self.shortcutHintBadge.animator().alphaValue = 1.0
+            }
+        } else {
+            shortcutHintBadge.alphaValue = 1.0
+        }
+    }
+
+    private func hideShortcutHint() {
+        shortcutHintWorkItem?.cancel()
+        shortcutHintWorkItem = nil
+        shortcutHintBadge.isHidden = true
     }
 
     @objc func togglePageOverviewAction(_ sender: Any?) {
@@ -567,6 +1073,9 @@ final class DocumentWindowController: NSWindowController, NSMenuItemValidation, 
             return unlocked && (isPageOverviewVisible ? pageOverviewView.canZoomOutGrid : pdfView.canZoomOut)
         case #selector(zoomFitAction(_:)), #selector(toggleSidebarAction(_:)):
             return unlocked
+        case #selector(toggleToolbarAction(_:)):
+            menuItem.title = isToolbarCollapsed ? "Show Toolbar" : "Hide Toolbar"
+            return true
         case #selector(togglePageOverviewAction(_:)):
             menuItem.state = isPageOverviewVisible ? .on : .off
             return unlocked

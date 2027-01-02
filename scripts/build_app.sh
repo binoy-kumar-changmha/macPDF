@@ -25,9 +25,13 @@ cp packaging/Info.plist dist/MacPDF.app/Contents/Info.plist
 
 echo "==> Generating AppIcon.icns..."
 ICON_PNG="build/icon/icon_1024.png"
-if ! swift scripts/make_icon.swift "$ICON_PNG" 2>/dev/null; then
+ICON_ARGS=("$ICON_PNG")
+if [[ -d "$ROOT_DIR/android/app/src/main/res" ]]; then
+    ICON_ARGS+=(--android-res "$ROOT_DIR/android/app/src/main/res")
+fi
+if ! swift scripts/make_icon.swift "${ICON_ARGS[@]}" 2>/dev/null; then
     swiftc -O scripts/make_icon.swift -o build/make_icon
-    ./build/make_icon "$ICON_PNG"
+    ./build/make_icon "${ICON_ARGS[@]}"
 fi
 
 ICONSET="build/icon/AppIcon.iconset"

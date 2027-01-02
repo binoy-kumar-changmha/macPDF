@@ -2,12 +2,47 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-guard CommandLine.arguments.count >= 2 else {
-    fputs("Usage: make_icon.swift <output_png_path>\n", stderr)
-    exit(1)
+struct CLIOptions {
+    let macOutputPath: String
+    let androidResDir: String?
 }
 
-let outPath = CommandLine.arguments[1]
+func parseArgs() -> CLIOptions {
+    let args = Array(CommandLine.arguments.dropFirst())
+    var macOut: String?
+    var androidRes: String?
+    var i = 0
+    while i < args.count {
+        let arg = args[i]
+        if arg == "--android-res" {
+            guard i + 1 < args.count else {
+                fputs("Error: --android-res requires a directory path\n", stderr)
+                exit(1)
+            }
+            androidRes = args[i + 1]
+            i += 2
+        } else if arg.hasPrefix("-") {
+            fputs("Error: Unknown option '\(arg)'\n", stderr)
+            fputs("Usage: make_icon.swift <output_png_path> [--android-res <android_res_dir>]\n", stderr)
+            exit(1)
+        } else if macOut == nil {
+            macOut = arg
+            i += 1
+        } else {
+            fputs("Error: Unexpected argument '\(arg)'\n", stderr)
+            fputs("Usage: make_icon.swift <output_png_path> [--android-res <android_res_dir>]\n", stderr)
+            exit(1)
+        }
+    }
+    guard let out = macOut else {
+        fputs("Usage: make_icon.swift <output_png_path> [--android-res <android_res_dir>]\n", stderr)
+        exit(1)
+    }
+    return CLIOptions(macOutputPath: out, androidResDir: androidRes)
+}
+
+let options = parseArgs()
+let outPath = options.macOutputPath
 let size = 1024
 let canvasSize = CGFloat(size)
 let rect = NSRect(x: 0, y: 0, width: canvasSize, height: canvasSize)
@@ -38,129 +73,103 @@ func makeBitmap(width: Int, height: Int) -> (NSBitmapImageRep, NSGraphicsContext
     return (rep, ctx)
 }
 
-/// Smooth, iconic papaya body silhouette — softly rounded top neck, sleek gentle waist,
-/// and plump bottom belly. Centered optically inside the 1024x1024 tile.
+/// Smooth, iconic hanging papaya body silhouette — full softly rounded top shoulder,
+/// plump upper-mid belly, and a visibly tapered, slightly-pointy BOTTOM tip (no inner hole).
+/// Centered optically inside the 1024x1024 Golden Gate tile.
 func makePapayaBodyPath() -> NSBezierPath {
     let p = NSBezierPath()
-    // Top apex (fuller, softly rounded papaya crown — not overly pointy like a pear)
-    p.move(to: NSPoint(x: 498, y: 742))
+    // Start at left side of the softly rounded top shoulder (stem crown centered around x=500, y=754)
+    p.move(to: NSPoint(x: 498, y: 754))
 
-    // Left upper crown -> subtle graceful neck -> generous plump belly -> smooth bottom
+    // Left shoulder -> full upper-mid belly -> organic fruit taper -> slightly-pointy rounded bottom tip
     p.curve(
-        to: NSPoint(x: 344, y: 582),
-        controlPoint1: NSPoint(x: 422, y: 746),
-        controlPoint2: NSPoint(x: 368, y: 676)
+        to: NSPoint(x: 312, y: 562),
+        controlPoint1: NSPoint(x: 410, y: 754),
+        controlPoint2: NSPoint(x: 320, y: 676)
     )
     p.curve(
-        to: NSPoint(x: 288, y: 392),
-        controlPoint1: NSPoint(x: 314, y: 498),
-        controlPoint2: NSPoint(x: 284, y: 460)
+        to: NSPoint(x: 342, y: 346),
+        controlPoint1: NSPoint(x: 300, y: 472),
+        controlPoint2: NSPoint(x: 306, y: 412)
     )
     p.curve(
-        to: NSPoint(x: 502, y: 186),
-        controlPoint1: NSPoint(x: 292, y: 266),
-        controlPoint2: NSPoint(x: 386, y: 186)
+        to: NSPoint(x: 468, y: 192),
+        controlPoint1: NSPoint(x: 378, y: 278),
+        controlPoint2: NSPoint(x: 424, y: 224)
     )
-
-    // Smooth bottom -> plump right hip -> graceful right neck -> crown
+    // Softly rounded, slightly-pointy organic papaya bottom peaking at (500, 174)
     p.curve(
-        to: NSPoint(x: 716, y: 392),
-        controlPoint1: NSPoint(x: 618, y: 186),
-        controlPoint2: NSPoint(x: 716, y: 268)
+        to: NSPoint(x: 532, y: 192),
+        controlPoint1: NSPoint(x: 486, y: 170),
+        controlPoint2: NSPoint(x: 514, y: 170)
+    )
+    // Right bottom taper -> plump right belly -> full rounded right shoulder
+    p.curve(
+        to: NSPoint(x: 662, y: 346),
+        controlPoint1: NSPoint(x: 576, y: 224),
+        controlPoint2: NSPoint(x: 626, y: 278)
     )
     p.curve(
-        to: NSPoint(x: 652, y: 582),
-        controlPoint1: NSPoint(x: 716, y: 462),
-        controlPoint2: NSPoint(x: 682, y: 502)
+        to: NSPoint(x: 692, y: 562),
+        controlPoint1: NSPoint(x: 698, y: 412),
+        controlPoint2: NSPoint(x: 704, y: 472)
     )
     p.curve(
-        to: NSPoint(x: 498, y: 742),
-        controlPoint1: NSPoint(x: 622, y: 676),
-        controlPoint2: NSPoint(x: 572, y: 746)
+        to: NSPoint(x: 498, y: 754),
+        controlPoint1: NSPoint(x: 682, y: 676),
+        controlPoint2: NSPoint(x: 588, y: 754)
     )
     p.close()
     return p
 }
 
-/// Delicate almond-oval seed cavity positioned cleanly inside the center-left belly,
-/// balanced away from the right-side circular bite.
-func makeCavityPath() -> NSBezierPath {
-    let p = NSBezierPath()
-    let cx: CGFloat = 450
-    let topY: CGFloat = 536
-    let botY: CGFloat = 290
-
-    p.move(to: NSPoint(x: cx + 2, y: topY))
-    p.curve(
-        to: NSPoint(x: cx - 66, y: 406),
-        controlPoint1: NSPoint(x: cx - 34, y: topY - 4),
-        controlPoint2: NSPoint(x: cx - 66, y: 472)
-    )
-    p.curve(
-        to: NSPoint(x: cx, y: botY),
-        controlPoint1: NSPoint(x: cx - 66, y: 334),
-        controlPoint2: NSPoint(x: cx - 36, y: botY)
-    )
-    p.curve(
-        to: NSPoint(x: cx + 66, y: 406),
-        controlPoint1: NSPoint(x: cx + 36, y: botY),
-        controlPoint2: NSPoint(x: cx + 66, y: 334)
-    )
-    p.curve(
-        to: NSPoint(x: cx + 2, y: topY),
-        controlPoint1: NSPoint(x: cx + 66, y: 472),
-        controlPoint2: NSPoint(x: cx + 38, y: topY - 4)
-    )
-    p.close()
-    return p
-}
-
-/// Short, sturdy curved papaya stem rising smoothly from the crown.
+/// Short, sturdy curved papaya stem rising smoothly from the rounded top shoulder.
 func makeStemPath() -> NSBezierPath {
     let p = NSBezierPath()
-    p.move(to: NSPoint(x: 484, y: 724))
+    p.move(to: NSPoint(x: 484, y: 734))
     p.curve(
-        to: NSPoint(x: 492, y: 794),
-        controlPoint1: NSPoint(x: 486, y: 754),
-        controlPoint2: NSPoint(x: 487, y: 778)
+        to: NSPoint(x: 492, y: 806),
+        controlPoint1: NSPoint(x: 486, y: 764),
+        controlPoint2: NSPoint(x: 488, y: 792)
     )
     p.curve(
-        to: NSPoint(x: 514, y: 796),
-        controlPoint1: NSPoint(x: 496, y: 806),
-        controlPoint2: NSPoint(x: 510, y: 806)
+        to: NSPoint(x: 512, y: 807),
+        controlPoint1: NSPoint(x: 496, y: 816),
+        controlPoint2: NSPoint(x: 508, y: 816)
     )
     p.curve(
-        to: NSPoint(x: 514, y: 724),
-        controlPoint1: NSPoint(x: 507, y: 768),
-        controlPoint2: NSPoint(x: 510, y: 746)
+        to: NSPoint(x: 511, y: 734),
+        controlPoint1: NSPoint(x: 506, y: 780),
+        controlPoint2: NSPoint(x: 508, y: 756)
     )
     p.close()
     return p
 }
+
+let leafBase = NSPoint(x: 538, y: 786)
+let leafTip = NSPoint(x: 696, y: 894)
 
 /// Detached minimalist tilted leaf floating cleanly above-right of the stem.
 func makeLeafPath() -> NSBezierPath {
     let p = NSBezierPath()
-    let base = NSPoint(x: 540, y: 774)
-    let tip = NSPoint(x: 696, y: 888)
-    p.move(to: base)
+    p.move(to: leafBase)
     // Upper arched edge
     p.curve(
-        to: tip,
-        controlPoint1: NSPoint(x: 536, y: 858),
-        controlPoint2: NSPoint(x: 616, y: 904)
+        to: leafTip,
+        controlPoint1: NSPoint(x: 534, y: 868),
+        controlPoint2: NSPoint(x: 616, y: 912)
     )
     // Lower tucked edge
     p.curve(
-        to: base,
-        controlPoint1: NSPoint(x: 696, y: 808),
-        controlPoint2: NSPoint(x: 618, y: 756)
+        to: leafBase,
+        controlPoint1: NSPoint(x: 696, y: 816),
+        controlPoint2: NSPoint(x: 616, y: 766)
     )
     p.close()
     return p
 }
 
-// MARK: - 1. Render eaten papaya body + cavity + seeds onto an isolated layer
+// MARK: - 1. Render eaten papaya body (holeless) onto an isolated layer
 // Punching the bite AFTER restoring the body clip eliminates any sub-pixel fringe!
 
 let (fruitRep, fruitCtx) = makeBitmap(width: size, height: size)
@@ -169,7 +178,7 @@ NSGraphicsContext.current = fruitCtx
 let fcg = fruitCtx.cgContext
 
 let bodyPath = makePapayaBodyPath()
-let biteCenter = NSPoint(x: 696, y: 528)
+let biteCenter = NSPoint(x: 702, y: 532)
 let biteRadius: CGFloat = 128
 let biteRect = NSRect(
     x: biteCenter.x - biteRadius,
@@ -179,7 +188,7 @@ let biteRect = NSRect(
 )
 let bitePath = NSBezierPath(ovalIn: biteRect)
 
-// Clip to papaya silhouette for body shading, cavity, seeds, and subtle directional rim
+// Clip to papaya silhouette for clean body shading and directional rim
 fcg.saveGState()
 fcg.addPath(bodyPath.cgPath)
 fcg.clip()
@@ -193,7 +202,7 @@ if let bodyGrad = NSGradient(
         (srgb(0xC6331F), 1.0)
 ) {
     bodyGrad.draw(
-        from: NSPoint(x: 344, y: 720),
+        from: NSPoint(x: 344, y: 745),
         to: NSPoint(x: 668, y: 205),
         options: [.drawsBeforeStartingLocation, .drawsAfterEndingLocation]
     )
@@ -244,117 +253,12 @@ if let rimGrad = NSGradient(
         (srgb(0xFFE0A3, alpha: 0.0), 0.78)
 ) {
     rimGrad.draw(
-        from: NSPoint(x: 290, y: 720),
+        from: NSPoint(x: 290, y: 745),
         to: NSPoint(x: 680, y: 240),
         options: []
     )
 }
 fcg.restoreGState()
-
-// Delicate recessed inner seed cavity (rich warm terracotta-plum for crisp seed contrast)
-let cavityPath = makeCavityPath()
-fcg.saveGState()
-fcg.addPath(cavityPath.cgPath)
-fcg.clip()
-
-if let cavGrad = NSGradient(
-    colorsAndLocations:
-        (srgb(0x9C2D1C), 0.0),
-        (srgb(0x6D1B16), 0.56),
-        (srgb(0x471012), 1.0)
-) {
-    cavGrad.draw(
-        from: NSPoint(x: 416, y: 526),
-        to: NSPoint(x: 492, y: 294),
-        options: [.drawsBeforeStartingLocation, .drawsAfterEndingLocation]
-    )
-}
-
-// Subtle inner recess shadow along upper-left cavity lip
-fcg.saveGState()
-let innerShadowPath = cavityPath.copy() as! NSBezierPath
-innerShadowPath.transform(using: AffineTransform(translationByX: 4, byY: -6))
-innerShadowPath.lineWidth = 14
-srgb(0x28080A, alpha: 0.34).setStroke()
-innerShadowPath.stroke()
-fcg.restoreGState()
-fcg.restoreGState() // end cavity clip
-
-// Subtle warm rim catchlight along lower-right cavity lip
-fcg.saveGState()
-let lipStroke = cavityPath.cgPath.copy(
-    strokingWithWidth: 4.5,
-    lineCap: .round,
-    lineJoin: .round,
-    miterLimit: 1.0
-)
-fcg.addPath(lipStroke)
-fcg.clip()
-if let lipGrad = NSGradient(
-    colorsAndLocations:
-        (srgb(0xFFB86E, alpha: 0.0), 0.0),
-        (srgb(0xFFD08C, alpha: 0.38), 0.85),
-        (srgb(0xFFD08C, alpha: 0.16), 1.0)
-) {
-    lipGrad.draw(
-        from: NSPoint(x: 386, y: 520),
-        to: NSPoint(x: 520, y: 310),
-        options: []
-    )
-}
-fcg.restoreGState()
-
-// 5 clean, balanced geometric dark-espresso papaya seeds with clear breathing room
-let seeds: [(x: CGFloat, y: CGFloat, r: CGFloat)] = [
-    (450, 480, 15.0),  // top center
-    (422, 424, 15.8),  // upper-mid left
-    (478, 422, 15.8),  // upper-mid right
-    (426, 360, 15.2),  // lower-mid left
-    (474, 358, 15.2)   // lower-mid right
-]
-
-for seed in seeds {
-    let seedRect = NSRect(
-        x: seed.x - seed.r,
-        y: seed.y - seed.r,
-        width: seed.r * 2,
-        height: seed.r * 2
-    )
-    let seedPath = NSBezierPath(ovalIn: seedRect)
-
-    // Crisp contact shadow beneath each seed
-    fcg.saveGState()
-    let sh = NSShadow()
-    sh.shadowColor = NSColor.black.withAlphaComponent(0.38)
-    sh.shadowOffset = NSSize(width: 0, height: -3)
-    sh.shadowBlurRadius = 5
-    sh.set()
-    srgb(0x1C0C0E).setFill()
-    seedPath.fill()
-    fcg.restoreGState()
-
-    // Subtle espresso radial depth
-    if let seedGrad = NSGradient(
-        starting: srgb(0x452826),
-        ending: srgb(0x16090B)
-    ) {
-        seedGrad.draw(
-            in: seedPath,
-            relativeCenterPosition: NSPoint(x: -0.28, y: 0.30)
-        )
-    }
-
-    // Minimalist specular glint dot
-    let gR = seed.r * 0.28
-    let gRect = NSRect(
-        x: seed.x - seed.r * 0.35 - gR,
-        y: seed.y + seed.r * 0.31 - gR,
-        width: gR * 2,
-        height: gR * 2
-    )
-    srgb(0xFFE8C4, alpha: 0.52).setFill()
-    NSBezierPath(ovalIn: gRect).fill()
-}
 
 // Subtle warm inner-flesh bevel hint hugging the bite edge (still inside body clip)
 fcg.saveGState()
@@ -375,7 +279,207 @@ fcg.restoreGState()
 
 NSGraphicsContext.restoreGraphicsState()
 
-// MARK: - 2. Render full 1024x1024 macOS app icon
+// MARK: - 2. Shared Drawing Helpers
+
+let stemPath = makeStemPath()
+let leafPath = makeLeafPath()
+
+func drawTwilightBackground(in cg: CGContext, containerRect: NSRect, cornerRadius: CGFloat?) {
+    cg.saveGState()
+    if let cornerRadius {
+        let clipPath = NSBezierPath(roundedRect: containerRect, xRadius: cornerRadius, yRadius: cornerRadius)
+        cg.addPath(clipPath.cgPath)
+        cg.clip()
+    }
+
+    // Base Golden Gate twilight obsidian-to-dusk gradient
+    if let bgGrad = NSGradient(
+        colorsAndLocations:
+            (srgb(0x281F23), 0.0),   // twilight slate-charcoal top
+            (srgb(0x1A1215), 0.48),  // deep warm obsidian mid
+            (srgb(0x361816), 0.84),  // dusk mahogany
+            (srgb(0x4F1E17), 1.0)    // warm Golden Gate horizon ember
+    ) {
+        bgGrad.draw(
+            from: NSPoint(x: 240, y: 1000),
+            to: NSPoint(x: 780, y: 32),
+            options: [.drawsBeforeStartingLocation, .drawsAfterEndingLocation]
+        )
+    }
+
+    // Warm Golden Gate International Orange sunset glow behind the papaya
+    if let sunsetGlow = NSGradient(
+        colorsAndLocations:
+            (srgb(0xF0643C, alpha: 0.36), 0.0),
+            (srgb(0xD94E2A, alpha: 0.14), 0.48),
+            (srgb(0xD94E2A, alpha: 0.0), 1.0)
+    ) {
+        sunsetGlow.draw(
+            fromCenter: NSPoint(x: 476, y: 320),
+            radius: 0,
+            toCenter: NSPoint(x: 476, y: 320),
+            radius: 475,
+            options: []
+        )
+    }
+
+    // Subtle cool bay-fog atmospheric sheen top-right
+    if let fogGlow = NSGradient(
+        starting: srgb(0x5B4A54, alpha: 0.16),
+        ending: srgb(0x5B4A54, alpha: 0.0)
+    ) {
+        fogGlow.draw(
+            fromCenter: NSPoint(x: 820, y: 860),
+            radius: 0,
+            toCenter: NSPoint(x: 820, y: 860),
+            radius: 420,
+            options: []
+        )
+    }
+
+    // Subtle top inner specular rim highlight when clipped to a container shape
+    if let cornerRadius {
+        let innerRimRect = containerRect.insetBy(dx: 2.0, dy: 2.0)
+        let innerRimPath = NSBezierPath(
+            roundedRect: innerRimRect,
+            xRadius: max(0, cornerRadius - 2.0),
+            yRadius: max(0, cornerRadius - 2.0)
+        )
+        cg.saveGState()
+        if let rimStrokeGrad = NSGradient(
+            colorsAndLocations:
+                (srgb(0xFFEBD6, alpha: 0.30), 0.0),
+                (srgb(0xFFCAA8, alpha: 0.06), 0.35),
+                (srgb(0x000000, alpha: 0.0), 0.72),
+                (srgb(0xF28A57, alpha: 0.14), 1.0)
+        ) {
+            let stroked = innerRimPath.cgPath.copy(
+                strokingWithWidth: 4.0,
+                lineCap: .round,
+                lineJoin: .round,
+                miterLimit: 1.0
+            )
+            cg.addPath(stroked)
+            cg.clip()
+            rimStrokeGrad.draw(
+                from: NSPoint(x: containerRect.midX, y: containerRect.maxY),
+                to: NSPoint(x: containerRect.midX, y: containerRect.minY),
+                options: []
+            )
+        }
+        cg.restoreGState()
+    }
+
+    cg.restoreGState()
+}
+
+func drawForegroundPapayaComposite(in cg: CGContext) {
+    // Draw stem behind top of papaya body (with soft shadow)
+    cg.saveGState()
+    let stemShadow = NSShadow()
+    stemShadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
+    stemShadow.shadowOffset = NSSize(width: 0, height: -10)
+    stemShadow.shadowBlurRadius = 18
+    stemShadow.set()
+    if let stemGrad = NSGradient(
+        starting: srgb(0x734835),
+        ending: srgb(0x3D211B)
+    ) {
+        stemGrad.draw(in: stemPath, angle: -25)
+    }
+    cg.restoreGState()
+
+    // Draw eaten papaya body image with soft grounded drop shadow (respecting the bite!)
+    if let fruitCG = fruitRep.cgImage {
+        cg.saveGState()
+        cg.setShadow(
+            offset: CGSize(width: 0, height: -22),
+            blur: 42,
+            color: srgb(0x0D0506, alpha: 0.62).cgColor
+        )
+        cg.draw(fruitCG, in: rect)
+        cg.restoreGState()
+    }
+
+    // Draw crisp detached floating leaf above-right of the stem
+    cg.saveGState()
+    let leafShadow = NSShadow()
+    leafShadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
+    leafShadow.shadowOffset = NSSize(width: 0, height: -14)
+    leafShadow.shadowBlurRadius = 26
+    leafShadow.set()
+    if let leafGrad = NSGradient(
+        colorsAndLocations:
+            (srgb(0xB8E272), 0.0),
+            (srgb(0x79BD5E), 0.48),
+            (srgb(0x3F854D), 1.0)
+    ) {
+        leafGrad.draw(in: leafPath, angle: -135)
+    }
+    cg.restoreGState()
+
+    // Subtle minimalist midrib split sheen on the leaf
+    cg.saveGState()
+    cg.addPath(leafPath.cgPath)
+    cg.clip()
+    let veinPath = NSBezierPath()
+    veinPath.move(to: leafBase)
+    veinPath.curve(
+        to: leafTip,
+        controlPoint1: NSPoint(x: 594, y: 826),
+        controlPoint2: NSPoint(x: 646, y: 860)
+    )
+    veinPath.lineWidth = 3.5
+    veinPath.lineCapStyle = .round
+    srgb(0xE8F8B8, alpha: 0.34).setStroke()
+    veinPath.stroke()
+
+    // Subtle darker lower-half tint for crisp geometric dimensionality
+    let leafLower = NSBezierPath()
+    leafLower.move(to: leafBase)
+    leafLower.curve(
+        to: leafTip,
+        controlPoint1: NSPoint(x: 594, y: 826),
+        controlPoint2: NSPoint(x: 646, y: 860)
+    )
+    leafLower.curve(
+        to: leafBase,
+        controlPoint1: NSPoint(x: 692, y: 820),
+        controlPoint2: NSPoint(x: 614, y: 770)
+    )
+    leafLower.close()
+    srgb(0x1E5434, alpha: 0.16).setFill()
+    leafLower.fill()
+    cg.restoreGState()
+}
+
+func savePNG(_ rep: NSBitmapImageRep, to url: URL) throws {
+    try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+    )
+    guard let pngData = rep.representation(using: .png, properties: [:]) else {
+        fputs("Failed to encode PNG for \(url.path)\n", stderr)
+        exit(1)
+    }
+    try pngData.write(to: url)
+}
+
+func resizeBitmap(_ sourceRep: NSBitmapImageRep, to pixelSize: Int) -> NSBitmapImageRep {
+    let (dstRep, dstCtx) = makeBitmap(width: pixelSize, height: pixelSize)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = dstCtx
+    dstCtx.imageInterpolation = .high
+    let dstCG = dstCtx.cgContext
+    dstCG.interpolationQuality = .high
+    if let srcCG = sourceRep.cgImage {
+        dstCG.draw(srcCG, in: CGRect(x: 0, y: 0, width: pixelSize, height: pixelSize))
+    }
+    NSGraphicsContext.restoreGraphicsState()
+    return dstRep
+}
+
+// MARK: - 3. Render full 1024x1024 macOS app icon
 
 let (rep, ctx) = makeBitmap(width: size, height: size)
 NSGraphicsContext.saveGraphicsState()
@@ -390,157 +494,8 @@ cg.saveGState()
 cg.addPath(bgPath.cgPath)
 cg.clip()
 
-// Base Golden Gate twilight obsidian-to-dusk gradient
-if let bgGrad = NSGradient(
-    colorsAndLocations:
-        (srgb(0x281F23), 0.0),   // twilight slate-charcoal top
-        (srgb(0x1A1215), 0.48),  // deep warm obsidian mid
-        (srgb(0x361816), 0.84),  // dusk mahogany
-        (srgb(0x4F1E17), 1.0)    // warm Golden Gate horizon ember
-) {
-    bgGrad.draw(
-        from: NSPoint(x: 240, y: 1000),
-        to: NSPoint(x: 780, y: 32),
-        options: [.drawsBeforeStartingLocation, .drawsAfterEndingLocation]
-    )
-}
-
-// Warm Golden Gate International Orange sunset glow behind the papaya
-if let sunsetGlow = NSGradient(
-    colorsAndLocations:
-        (srgb(0xF0643C, alpha: 0.36), 0.0),
-        (srgb(0xD94E2A, alpha: 0.14), 0.48),
-        (srgb(0xD94E2A, alpha: 0.0), 1.0)
-) {
-    sunsetGlow.draw(
-        fromCenter: NSPoint(x: 476, y: 320),
-        radius: 0,
-        toCenter: NSPoint(x: 476, y: 320),
-        radius: 475,
-        options: []
-    )
-}
-
-// Subtle cool bay-fog atmospheric sheen top-right
-if let fogGlow = NSGradient(
-    starting: srgb(0x5B4A54, alpha: 0.16),
-    ending: srgb(0x5B4A54, alpha: 0.0)
-) {
-    fogGlow.draw(
-        fromCenter: NSPoint(x: 820, y: 860),
-        radius: 0,
-        toCenter: NSPoint(x: 820, y: 860),
-        radius: 420,
-        options: []
-    )
-}
-
-// Subtle top inner specular rim highlight on the squircle glass tile
-let innerRimRect = bgRect.insetBy(dx: 2.0, dy: 2.0)
-let innerRimPath = NSBezierPath(roundedRect: innerRimRect, xRadius: 223, yRadius: 223)
-cg.saveGState()
-if let rimStrokeGrad = NSGradient(
-    colorsAndLocations:
-        (srgb(0xFFEBD6, alpha: 0.30), 0.0),
-        (srgb(0xFFCAA8, alpha: 0.06), 0.35),
-        (srgb(0x000000, alpha: 0.0), 0.72),
-        (srgb(0xF28A57, alpha: 0.14), 1.0)
-) {
-    let stroked = innerRimPath.cgPath.copy(
-        strokingWithWidth: 4.0,
-        lineCap: .round,
-        lineJoin: .round,
-        miterLimit: 1.0
-    )
-    cg.addPath(stroked)
-    cg.clip()
-    rimStrokeGrad.draw(
-        from: NSPoint(x: 512, y: bgRect.maxY),
-        to: NSPoint(x: 512, y: bgRect.minY),
-        options: []
-    )
-}
-cg.restoreGState()
-
-// Draw stem behind top of papaya body (with soft shadow)
-let stemPath = makeStemPath()
-cg.saveGState()
-let stemShadow = NSShadow()
-stemShadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
-stemShadow.shadowOffset = NSSize(width: 0, height: -10)
-stemShadow.shadowBlurRadius = 18
-stemShadow.set()
-if let stemGrad = NSGradient(
-    starting: srgb(0x734835),
-    ending: srgb(0x3D211B)
-) {
-    stemGrad.draw(in: stemPath, angle: -25)
-}
-cg.restoreGState()
-
-// Draw eaten papaya body image with soft grounded drop shadow (respecting the bite!)
-if let fruitCG = fruitRep.cgImage {
-    cg.saveGState()
-    cg.setShadow(
-        offset: CGSize(width: 0, height: -22),
-        blur: 42,
-        color: srgb(0x0D0506, alpha: 0.62).cgColor
-    )
-    cg.draw(fruitCG, in: rect)
-    cg.restoreGState()
-}
-
-// Draw crisp detached floating leaf above-right of the stem
-let leafPath = makeLeafPath()
-cg.saveGState()
-let leafShadow = NSShadow()
-leafShadow.shadowColor = NSColor.black.withAlphaComponent(0.45)
-leafShadow.shadowOffset = NSSize(width: 0, height: -14)
-leafShadow.shadowBlurRadius = 26
-leafShadow.set()
-if let leafGrad = NSGradient(
-    colorsAndLocations:
-        (srgb(0xB8E272), 0.0),
-        (srgb(0x79BD5E), 0.48),
-        (srgb(0x3F854D), 1.0)
-) {
-    leafGrad.draw(in: leafPath, angle: -135)
-}
-cg.restoreGState()
-
-// Subtle minimalist midrib split sheen on the leaf
-cg.saveGState()
-cg.addPath(leafPath.cgPath)
-cg.clip()
-let veinPath = NSBezierPath()
-veinPath.move(to: NSPoint(x: 540, y: 774))
-veinPath.curve(
-    to: NSPoint(x: 696, y: 888),
-    controlPoint1: NSPoint(x: 598, y: 812),
-    controlPoint2: NSPoint(x: 650, y: 848)
-)
-veinPath.lineWidth = 3.5
-veinPath.lineCapStyle = .round
-srgb(0xE8F8B8, alpha: 0.34).setStroke()
-veinPath.stroke()
-
-// Subtle darker lower-half tint for crisp geometric dimensionality
-let leafLower = NSBezierPath()
-leafLower.move(to: NSPoint(x: 540, y: 774))
-leafLower.curve(
-    to: NSPoint(x: 696, y: 888),
-    controlPoint1: NSPoint(x: 598, y: 812),
-    controlPoint2: NSPoint(x: 650, y: 848)
-)
-leafLower.curve(
-    to: NSPoint(x: 540, y: 774),
-    controlPoint1: NSPoint(x: 696, y: 808),
-    controlPoint2: NSPoint(x: 618, y: 756)
-)
-leafLower.close()
-srgb(0x1E5434, alpha: 0.16).setFill()
-leafLower.fill()
-cg.restoreGState()
+drawTwilightBackground(in: cg, containerRect: bgRect, cornerRadius: 225)
+drawForegroundPapayaComposite(in: cg)
 
 cg.restoreGState() // end bgPath clip
 
@@ -554,13 +509,128 @@ cg.restoreGState()
 NSGraphicsContext.restoreGraphicsState()
 
 let outURL = URL(fileURLWithPath: outPath)
-try FileManager.default.createDirectory(
-    at: outURL.deletingLastPathComponent(),
-    withIntermediateDirectories: true
-)
-guard let pngData = rep.representation(using: .png, properties: [:]) else {
-    fputs("Failed to encode PNG\n", stderr)
-    exit(1)
-}
-try pngData.write(to: outURL)
+try savePNG(rep, to: outURL)
 print("Generated icon at \(outPath)")
+
+// MARK: - 4. Optional Android adaptive & legacy mipmap generation
+
+if let androidResDir = options.androidResDir {
+    let resURL = URL(fileURLWithPath: androidResDir, isDirectory: true)
+    let fm = FileManager.default
+
+    // 4a. Adaptive icon XMLs (mipmap-anydpi-v26)
+    let anydpiDir = resURL.appendingPathComponent("mipmap-anydpi-v26", isDirectory: true)
+    try fm.createDirectory(at: anydpiDir, withIntermediateDirectories: true)
+    let adaptiveXML = """
+    <?xml version="1.0" encoding="utf-8"?>
+    <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+        <background android:drawable="@mipmap/ic_launcher_background" />
+        <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    </adaptive-icon>
+    """ + "\n"
+    try adaptiveXML.write(
+        to: anydpiDir.appendingPathComponent("ic_launcher.xml"),
+        atomically: true,
+        encoding: .utf8
+    )
+    try adaptiveXML.write(
+        to: anydpiDir.appendingPathComponent("ic_launcher_round.xml"),
+        atomically: true,
+        encoding: .utf8
+    )
+
+    // 4b. Unscaled 1024x1024 foreground composite on transparent canvas
+    let (fgRawRep, fgRawCtx) = makeBitmap(width: size, height: size)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = fgRawCtx
+    drawForegroundPapayaComposite(in: fgRawCtx.cgContext)
+    NSGraphicsContext.restoreGraphicsState()
+
+    // Re-center composite geometric bounding box around (512, 512) BEFORE scaling
+    // so both the leaf tip and bottom belly sit comfortably inside Android's 66dp/108dp safe circle.
+    let compositeBounds = bodyPath.bounds
+        .union(stemPath.bounds)
+        .union(leafPath.bounds)
+
+    func makeCenteredScaledForeground(scale: CGFloat) -> NSBitmapImageRep {
+        let (outFgRep, outFgCtx) = makeBitmap(width: size, height: size)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = outFgCtx
+        outFgCtx.imageInterpolation = .high
+        let outCG = outFgCtx.cgContext
+        outCG.interpolationQuality = .high
+        if let rawCG = fgRawRep.cgImage {
+            let dx = 512.0 - compositeBounds.midX * scale
+            let dy = 512.0 - compositeBounds.midY * scale
+            outCG.draw(rawCG, in: CGRect(x: dx, y: dy, width: canvasSize * scale, height: canvasSize * scale))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return outFgRep
+    }
+
+    let fgAdaptiveMaster = makeCenteredScaledForeground(scale: 0.72)
+
+    // 4c. Full-bleed 1024x1024 adaptive background (no rounded corners / no hairline)
+    let (bgMasterRep, bgMasterCtx) = makeBitmap(width: size, height: size)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = bgMasterCtx
+    drawTwilightBackground(in: bgMasterCtx.cgContext, containerRect: rect, cornerRadius: nil)
+    NSGraphicsContext.restoreGraphicsState()
+
+    // 4d. Legacy round master (circular tile matching Golden Gate twilight + re-centered papaya)
+    let (roundMasterRep, roundMasterCtx) = makeBitmap(width: size, height: size)
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = roundMasterCtx
+    let rcg = roundMasterCtx.cgContext
+    let roundRect = rect.insetBy(dx: 36, dy: 36)
+    let roundRadius = roundRect.width / 2.0
+    let roundPath = NSBezierPath(ovalIn: roundRect)
+    rcg.saveGState()
+    rcg.addPath(roundPath.cgPath)
+    rcg.clip()
+    drawTwilightBackground(in: rcg, containerRect: roundRect, cornerRadius: roundRadius)
+    let fgRoundMaster = makeCenteredScaledForeground(scale: 0.76)
+    if let fgRoundCG = fgRoundMaster.cgImage {
+        rcg.draw(fgRoundCG, in: rect)
+    }
+    rcg.restoreGState()
+    rcg.saveGState()
+    roundPath.lineWidth = 1.5
+    srgb(0xFFFFFF, alpha: 0.08).setStroke()
+    roundPath.stroke()
+    rcg.restoreGState()
+    NSGraphicsContext.restoreGraphicsState()
+
+    // 4e. Emit mdpi..xxxhdpi adaptive & legacy PNGs
+    let densities: [(bucket: String, adaptivePx: Int, legacyPx: Int)] = [
+        ("mdpi", 108, 48),
+        ("hdpi", 162, 72),
+        ("xhdpi", 216, 96),
+        ("xxhdpi", 324, 144),
+        ("xxxhdpi", 432, 192)
+    ]
+
+    for entry in densities {
+        let dir = resURL.appendingPathComponent("mipmap-\(entry.bucket)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        try savePNG(
+            resizeBitmap(fgAdaptiveMaster, to: entry.adaptivePx),
+            to: dir.appendingPathComponent("ic_launcher_foreground.png")
+        )
+        try savePNG(
+            resizeBitmap(bgMasterRep, to: entry.adaptivePx),
+            to: dir.appendingPathComponent("ic_launcher_background.png")
+        )
+        try savePNG(
+            resizeBitmap(rep, to: entry.legacyPx),
+            to: dir.appendingPathComponent("ic_launcher.png")
+        )
+        try savePNG(
+            resizeBitmap(roundMasterRep, to: entry.legacyPx),
+            to: dir.appendingPathComponent("ic_launcher_round.png")
+        )
+    }
+
+    print("Generated Android mipmap assets at \(androidResDir)")
+}
