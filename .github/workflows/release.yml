@@ -1,0 +1,41 @@
+name: Publish Release Assets
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag name to publish (e.g. v2.4.0)'
+        required: true
+        default: 'v2.4.0'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Publish GitHub Release with DMG and APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ inputs.tag || github.ref_name }}
+        run: |
+          NOTES="Direct installers for macOS (Apple Silicon) and Android:
+          - **MacPDF.dmg** — open and drag MacPDF.app to Applications
+          - **MacPDF-Android.apk** — install directly on Android"
+
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" releases/MacPDF.dmg releases/MacPDF-Android.apk --clobber
+          else
+            gh release create "$TAG_NAME" \
+              releases/MacPDF.dmg \
+              releases/MacPDF-Android.apk \
+              --title "MacPDF $TAG_NAME" \
+              --notes "$NOTES"
+          fi
